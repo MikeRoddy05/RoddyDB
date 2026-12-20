@@ -1,0 +1,162 @@
+const express = require("express");
+const { createHash, randomBytes } = require("node:crypto");
+const {
+  consumeFlow,
+  createFlow,
+  createSession,
+  deleteSession
+} = require("./sessionStore");
+const { getValidSession, verifyCognitoAccessToken } = require("./auth");
+
+const router = express.Router();
+const authority = process.env.COGNITO_AUTHORITY?.replace(/\/$/, "");
+const clientId = process.env.COGNITO_CLIENT_ID;
+const cognitoDomain = process.env.COGNITO_DOMAIN?.replace(/\/$/, "");
+const callbackUri = process.env.AUTH_CALLBACK_URI || "http://localhost:5173/api/auth/callback";
+const frontendUri = process.env.AUTH_FRONTEND_URI || "http://localhost:5173/";
+const cookieSecure = process.env.AUTH_COOKIE_SECURE === "true";
+const sessionCookie = "roddy_session";
+
+function cookieOptions(maxAge) {
+  return {
+    httpOnly: true,
+    secure: cookieSecure,
+    sameSite: "lax",
+    path: "/",
+    maxAge
+  };
+}
+
+function getCookie(req, name) {
+  const cookie = req.headers.cookie
+    ?.split(";")
+    .map((item) => item.trim())
+    .find((item) => item.startsWith(`${name}=`));
+  return cookie ? decodeURIComponent(cookie.slice(name.length + 1)) : null;
+}
+
+function decodeJwtPayload(token) {
+  const segment = token.split(".")[1];
+  if (!segment) throw new Error("Malformed ID token");
+  return JSON.parse(Buffer.from(segment, "base64url").toString("utf8"));
+}
+
+function tokenEndpoint() {
+  return `${cognitoDomain}/oauth2/token`;
+}
+
+async function exchangeCode(code, verifier) {
+  const body = new URLSearchParams({
+    grant_type: "authorization_code",
+    client_id: clientId,
+    code,
+    redirect_uri: callbackUri,
+    code_verifier: verifier
+  });
+
+  const response = await fetch(tokenEndpoint(), {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body
+  });
+
+  if (!response.ok) {
+    const responseBody = await response.text();
+    throw new Error(
+      `Cognito code exchange failed with ${response.status}: ${responseBody}`
+    );
+  }
+
+  return response.json();
+}
+
+router.get("/login", async (req, res) => {
+  if (!authority || !clientId || !cognitoDomain) {
+    return res.status(500).json({ error: "Authentication is not configured" });
+  }
+
+  const flowId = randomBytes(32).toString("base64url");
+  const state = `${flowId}.${randomBytes(32).toString("base64url")}`;
+  const verifier = randomBytes(64).toString("base64url");
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  await createFlow(flowId, state, verifier, new Date(Date.now() + 600000));
+
+  const params = new URLSearchParams({
+    response_type: "code",
+    client_id: clientId,
+    redirect_uri: callbackUri,
+    scope: "openid email phone profile",
+    state,
+    code_challenge: challenge,
+    code_challenge_method: "S256"
+  });
+
+  res.redirect(`${cognitoDomain}/oauth2/authorize?${params.toString()}`);
+});
+
+router.get("/callback", async (req, res) => {
+  const state = typeof req.query.state === "string" ? req.query.state : "";
+  const code = typeof req.query.code === "string" ? req.query.code : "";
+  const flowId = state.split(".")[0];
+
+  if (!flowId || !state || !code) {
+    return res.status(400).json({ error: "Invalid authentication callback" });
+  }
+
+  try {
+    const verifier = await consumeFlow(flowId, state);
+    if (!verifier) {
+      return res.status(400).json({ error: "Invalid authentication state" });
+    }
+
+    const tokens = await exchangeCode(code, verifier);
+    const payload = await verifyCognitoAccessToken(tokens.access_token);
+    const idProfile = decodeJwtPayload(tokens.id_token);
+    if (idProfile.sub !== payload.sub) {
+      throw new Error("Cognito ID and access tokens do not match");
+    }
+
+    const sessionId = await createSession({
+      sub: payload.sub,
+      accessToken: tokens.access_token,
+      idToken: tokens.id_token,
+      refreshToken: tokens.refresh_token,
+      expiresAt: new Date(Date.now() + (tokens.expires_in || 3600) * 1000)
+    });
+
+    res.cookie(sessionCookie, sessionId, cookieOptions(
+      Number(process.env.AUTH_SESSION_MAX_AGE_DAYS || 7) * 86400000
+    ));
+    res.redirect(frontendUri);
+  } catch (error) {
+    console.error("Authentication callback failed:", error);
+    res.status(401).json({ error: "Could not complete authentication" });
+  }
+});
+
+router.get("/session", async (req, res) => {
+  try {
+    const session = await getValidSession(req);
+    if (!session) {
+      return res.status(401).json({ error: "Authentication required" });
+    }
+    res.json({ profile: session.profile });
+  } catch (error) {
+    console.error(error.message);
+    res.status(401).json({ error: "Invalid or expired authentication" });
+  }
+});
+
+router.get("/logout", async (req, res) => {
+  const sessionId = getCookie(req, sessionCookie);
+  if (sessionId) await deleteSession(sessionId);
+  res.clearCookie(sessionCookie, { path: "/" });
+
+  const params = new URLSearchParams({
+    client_id: clientId,
+    logout_uri: frontendUri
+  });
+  res.redirect(`${cognitoDomain}/logout?${params.toString()}`);
+});
+
+module.exports = router;
