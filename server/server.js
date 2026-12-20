@@ -241,19 +241,14 @@ app.get("/api/health", async (req, res) => {
 });
 
 async function startServer() {
-  const migrations = [
-    "001_saved_table_views.sql",
-    "002_public_databases.sql",
-    "003_followed_databases.sql"
-  ];
-  for (const migration of migrations) {
-    const sql = await fs.readFile(path.join(__dirname, "migrations", migration), "utf8");
-    await pool.query(sql);
-  }
-  app.listen(PORT, "127.0.0.1", () => console.log("RoddyDB backend running on http://localhost:" + PORT));
+  await pool.query("SELECT 1");
+
+  app.listen(PORT, "127.0.0.1", () => {
+    console.log(`RoddyDB backend running on http://localhost:${PORT}`);
+  });
 }
 
-startServer().catch(error => {
+startServer().catch((error) => {
   console.error("Could not start RoddyDB:", error.message);
   process.exitCode = 1;
 });
