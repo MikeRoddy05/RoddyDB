@@ -13,27 +13,59 @@ function isPrivateIpv4(address) {
     (parts[0] === 169 && parts[1] === 254) ||
     (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) ||
     (parts[0] === 192 && parts[1] === 168) ||
+    (parts[0] === 192 && parts[1] === 0 && (parts[2] === 0 || parts[2] === 2)) ||
+    (parts[0] === 192 && parts[1] === 88 && parts[2] === 99) ||
+    (parts[0] === 198 && (parts[1] === 18 || parts[1] === 19)) ||
+    (parts[0] === 198 && parts[1] === 51 && parts[2] === 100) ||
+    (parts[0] === 203 && parts[1] === 0 && parts[2] === 113) ||
     (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) ||
     parts[0] >= 224;
 }
 
 function isPrivateIpv6(address) {
   const normalized = address.toLowerCase();
+  if (normalized.startsWith("::ffff:")) {
+    const tail = normalized.slice(7);
+    if (tail.includes(".")) {
+      if (isIP(tail) === 4) return isPrivateIpv4(tail);
+    } else {
+      const segments = tail.split(":");
+      if (segments.length === 2) {
+        const high = Number.parseInt(segments[0], 16);
+        const low = Number.parseInt(segments[1], 16);
+        if (Number.isFinite(high) && Number.isFinite(low)) {
+          return isPrivateIpv4(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`);
+        }
+      }
+    }
+  }
+  if (normalized.startsWith("::") && normalized.includes(".")) {
+    const dotted = normalized.match(/([0-9.]+)$/)?.[1];
+    if (dotted && isIP(dotted) === 4) return isPrivateIpv4(dotted);
+  }
   return normalized === "::1" ||
     normalized === "::" ||
-    normalized.startsWith("fc") ||
-    normalized.startsWith("fd") ||
-    normalized.startsWith("fe8") ||
-    normalized.startsWith("fe9") ||
-    normalized.startsWith("fea") ||
-    normalized.startsWith("feb");
+    /^f[cd][0-9a-f]{2}:/.test(normalized) ||
+    /^fe[89ab][0-9a-f]:/.test(normalized) ||
+    /^fe[c-f][0-9a-f]:/.test(normalized) ||
+    normalized === "2001:db8::" ||
+    normalized.startsWith("2001:db8:") ||
+    normalized.startsWith("2001:0000:") ||
+    normalized.startsWith("2001:2:") ||
+    normalized.startsWith("2001:20:") ||
+    /^3fff:[0-9a-f]{0,3}:/.test(normalized) ||
+    normalized.startsWith("2002:");
 }
 
 function isPrivateAddress(address) {
-  const version = isIP(address);
+  const normalized = address.replace(/^\[|\]$/g, "").split("%")[0];
+  const version = isIP(normalized);
   return version === 4
-    ? isPrivateIpv4(address)
-    : version === 6 && isPrivateIpv6(address);
+    ? isPrivateIpv4(normalized)
+    : version === 6
+      ? isPrivateIpv6(normalized) ||
+        (Number.parseInt(normalized.split(":")[0], 16) & 0xe000) !== 0x2000
+      : true;
 }
 
 async function resolveWebhookTarget(value) {
@@ -48,35 +80,30 @@ async function resolveWebhookTarget(value) {
     throw new Error("Invalid webhook URL");
   }
 
-  const isLocalhost = url.hostname === "localhost" || url.hostname === "127.0.0.1";
-  if (url.protocol === "http:" && (process.env.NODE_ENV === "production" || !isLocalhost)) {
+  const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
+  if (hostname === "localhost" || hostname.endsWith(".localhost")) {
+    throw new Error("Local webhook addresses are not allowed");
+  }
+  if (url.protocol === "http:") {
     throw new Error("Webhook URL must use HTTPS");
   }
   if (!["http:", "https:"].includes(url.protocol)) {
     throw new Error("Webhook URL must use HTTP or HTTPS");
   }
 
-  if (isLocalhost) {
-    return {
-      address: "127.0.0.1",
-      hostname: url.hostname,
-      url
-    };
-  }
-
-  const ipVersion = isIP(url.hostname);
-  if (ipVersion && isPrivateAddress(url.hostname)) {
+  const ipVersion = isIP(hostname);
+  if (ipVersion && isPrivateAddress(hostname)) {
     throw new Error("Private webhook addresses are not allowed");
   }
 
-  const addresses = await lookup(url.hostname, { all: true });
+  const addresses = await lookup(hostname, { all: true });
   if (!addresses.length || addresses.some(({ address }) => isPrivateAddress(address))) {
     throw new Error("Private webhook addresses are not allowed");
   }
 
   return {
     address: addresses[0].address,
-    hostname: url.hostname,
+    hostname,
     url
   };
 }

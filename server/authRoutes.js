@@ -14,8 +14,13 @@ const clientId = process.env.COGNITO_CLIENT_ID;
 const cognitoDomain = process.env.COGNITO_DOMAIN?.replace(/\/$/, "");
 const callbackUri = process.env.AUTH_CALLBACK_URI || "http://localhost:5173/api/auth/callback";
 const frontendUri = process.env.AUTH_FRONTEND_URI || "http://localhost:5173/";
+const production = process.env.NODE_ENV === "production";
 const cookieSecure = process.env.AUTH_COOKIE_SECURE === "true";
 const sessionCookie = "roddy_session";
+
+if (production && !cookieSecure) {
+  throw new Error("AUTH_COOKIE_SECURE=true is required when NODE_ENV=production");
+}
 
 function cookieOptions(maxAge) {
   return {
