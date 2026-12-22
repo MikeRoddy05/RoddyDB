@@ -89,6 +89,53 @@ async function verifyCognitoAccessToken(token) {
   return payload;
 }
 
+async function verifyCognitoIdToken(token) {
+  if (!clientId) {
+    throw configurationError("COGNITO_CLIENT_ID is not configured");
+  }
+
+  const segments = token.split(".");
+  if (segments.length !== 3) {
+    throw new Error("Malformed JWT");
+  }
+
+  const header = decodeJsonSegment(segments[0]);
+  const payload = decodeJsonSegment(segments[1]);
+  if (header.alg !== "RS256" || !header.kid) {
+    throw new Error("Unsupported JWT");
+  }
+  if (payload.iss !== authority) {
+    throw new Error("Invalid issuer");
+  }
+  if (payload.token_use !== "id") {
+    throw new Error("Invalid token type");
+  }
+  if (payload.aud !== clientId) {
+    throw new Error("Invalid client");
+  }
+  if (typeof payload.sub !== "string" || !payload.sub) {
+    throw new Error("Missing subject");
+  }
+  if (typeof payload.exp !== "number" || payload.exp <= Math.floor(Date.now() / 1000)) {
+    throw new Error("Expired token");
+  }
+
+  const jwks = await getCognitoJwks();
+  const jwk = jwks.keys?.find((key) => key.kid === header.kid);
+  if (!jwk) {
+    throw new Error("Signing key not found");
+  }
+
+  const publicKey = createPublicKey({ key: jwk, format: "jwk" });
+  const signature = Buffer.from(segments[2], "base64url");
+  const signedData = Buffer.from(`${segments[0]}.${segments[1]}`);
+  if (!verify("RSA-SHA256", signedData, publicKey, signature)) {
+    throw new Error("Invalid signature");
+  }
+
+  return payload;
+}
+
 async function requireCognitoAuth(req, res, next) {
   try {
     const session = await getValidSession(req);
@@ -193,5 +240,6 @@ async function getValidSession(req) {
 module.exports = {
   getValidSession,
   requireCognitoAuth,
-  verifyCognitoAccessToken
+  verifyCognitoAccessToken,
+  verifyCognitoIdToken
 };

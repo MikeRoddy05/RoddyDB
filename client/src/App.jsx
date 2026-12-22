@@ -14,6 +14,7 @@ import { TableBlock, TableBlockSettings } from "./TableBlock";
 import { tableBlockRecords, parseRecordLimit } from "./tableBlockData";
 import { visibleRecordFields } from "./detailVisibility";
 import { calculateTotal } from "./totals";
+import AuthPage from "./AuthPage";
 import {
   Database,
   Table2,
@@ -2023,8 +2024,14 @@ function TableSettingsModal({
 
 function App() {
   const publicDatabaseId = window.location.pathname.match(/^\/public\/databases\/([^/]+)$/)?.[1] || null;
+  const initialAuthPage = window.location.pathname === "/sign-in"
+    ? "signin"
+    : window.location.pathname === "/sign-up" ? "signup" : null;
   const [databases, setDatabases] = useState([]);
-  const [isAccountPage, setIsAccountPage] = useState(false);
+  const [isAccountPage, setIsAccountPage] = useState(
+    initialAuthPage !== null || window.location.pathname === "/account"
+  );
+  const [authPage, setAuthPage] = useState(initialAuthPage);
   const [currentDatabaseId, setCurrentDatabaseId] = useState(null);
   const [currentTableId, setCurrentTableId] = useState(null);
   const [isEditing, setIsEditing] = useState(false);
@@ -2132,12 +2139,31 @@ function App() {
     return () => controller.abort();
   }, [auth]);
 
+  useEffect(() => {
+    function handlePopState() {
+      const mode = window.location.pathname === "/sign-in"
+        ? "signin"
+        : window.location.pathname === "/sign-up" ? "signup" : null;
+      setAuthPage(mode);
+      setIsAccountPage(mode !== null || window.location.pathname === "/account");
+    }
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
   function openAccount() {
     setCurrentDatabaseId(null);
     setCurrentTableId(null);
     setDetailSelection(null);
     setIsEditing(false);
+    window.history.pushState({}, "", "/account");
+    setAuthPage(null);
+    setIsAccountPage(true);
+  }
+
+  function openAuth(mode) {
+    window.history.pushState({}, "", mode === "signup" ? "/sign-up" : "/sign-in");
+    setAuthPage(mode);
     setIsAccountPage(true);
   }
 
@@ -2146,6 +2172,8 @@ function App() {
       window.location.assign("/");
       return;
     }
+    window.history.pushState({}, "", "/");
+    setAuthPage(null);
     setCurrentDatabaseId(null);
     setCurrentTableId(null);
     setDetailSelection(null);
@@ -2875,8 +2903,8 @@ function App() {
               />
             </RecordLinksContext.Provider>
               : <main className="main-content"><div className="welcome"><h1>Loading public database…</h1></div></main>
-        ) : isAccountPage ? <AccountPage auth={auth} onSignOut={signOutRedirect} databases={databases}
-          onOpenDatabase={openDatabase} /> : currentTable && currentDatabase ? (
+        ) : authPage ? <AuthPage mode={authPage} onBack={openAccount} /> : isAccountPage ? <AccountPage auth={auth} onSignOut={signOutRedirect} databases={databases}
+          onOpenDatabase={openDatabase} onAuth={openAuth} /> : currentTable && currentDatabase ? (
           <TablePage
             key={currentTable.id}
             onSaveViews={saveTableViews}

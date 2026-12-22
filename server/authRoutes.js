@@ -6,7 +6,11 @@ const {
   createSession,
   deleteSession
 } = require("./sessionStore");
-const { getValidSession, verifyCognitoAccessToken } = require("./auth");
+const {
+  getValidSession,
+  verifyCognitoAccessToken,
+  verifyCognitoIdToken
+} = require("./auth");
 
 const router = express.Router();
 const authority = process.env.COGNITO_AUTHORITY?.replace(/\/$/, "");
@@ -45,6 +49,54 @@ function decodeJwtPayload(token) {
   if (!segment) throw new Error("Malformed ID token");
   return JSON.parse(Buffer.from(segment, "base64url").toString("utf8"));
 }
+
+router.get("/config", (req, res) => {
+  if (!authority || !clientId) {
+    return res.status(500).json({ error: "Authentication is not configured" });
+  }
+
+  const userPoolId = authority.split("/").pop();
+  const regionMatch = authority.match(/cognito-idp\.([^.]+(?:-[^.]+)+)\.amazonaws\.com/);
+  if (!regionMatch || !userPoolId) {
+    return res.status(500).json({ error: "Authentication is not configured" });
+  }
+
+  res.json({ userPoolId, clientId, region: regionMatch[1] });
+});
+
+router.post("/session", express.json(), async (req, res) => {
+  try {
+    const accessToken = typeof req.body?.accessToken === "string" ? req.body.accessToken : "";
+    const idToken = typeof req.body?.idToken === "string" ? req.body.idToken : "";
+    const refreshToken = typeof req.body?.refreshToken === "string" ? req.body.refreshToken : "";
+    if (!accessToken || !idToken || !refreshToken) {
+      return res.status(400).json({ error: "Cognito tokens are required" });
+    }
+
+    const accessPayload = await verifyCognitoAccessToken(accessToken);
+    const idPayload = await verifyCognitoIdToken(idToken);
+    if (accessPayload.sub !== idPayload.sub) {
+      throw new Error("Cognito ID and access tokens do not match");
+    }
+
+    const expiresAt = new Date(accessPayload.exp * 1000);
+    const sessionId = await createSession({
+      sub: accessPayload.sub,
+      accessToken,
+      idToken,
+      refreshToken,
+      expiresAt
+    });
+
+    res.cookie(sessionCookie, sessionId, cookieOptions(
+      Number(process.env.AUTH_SESSION_MAX_AGE_DAYS || 7) * 86400000
+    ));
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("Custom authentication failed:", error.message);
+    res.status(401).json({ error: "Could not complete authentication" });
+  }
+});
 
 function tokenEndpoint() {
   return `${cognitoDomain}/oauth2/token`;

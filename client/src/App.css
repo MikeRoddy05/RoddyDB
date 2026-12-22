@@ -1370,3 +1370,81 @@
   padding: 10px 12px;
 }
 .settings-public-overview .settings-empty { margin: 0; line-height: 1.45; }
+
+/* Sign-in and sign-up page */
+.account-page:has(.account-panel > form) {
+  max-width: 440px;
+  margin: 48px auto;
+}
+.account-page:has(.account-panel > form) .overview-heading {
+  margin-bottom: 22px;
+}
+.account-page:has(.account-panel > form) .overview-heading h1 {
+  margin-bottom: 6px;
+}
+.account-page:has(.account-panel > form) .account-panel {
+  padding: clamp(20px, 4vw, 32px);
+  gap: 20px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 18%);
+}
+.account-page:has(.account-panel > form) .account-panel > form {
+  display: grid;
+  gap: 16px;
+  width: 100%;
+}
+.account-page:has(.account-panel > form) .account-panel h2 {
+  font-size: 19px;
+  line-height: 1.3;
+}
+.account-page:has(.account-panel > form) .account-panel label {
+  display: grid;
+  gap: 7px;
+  color: #c5cad4;
+  font-size: 13px;
+  font-weight: 600;
+}
+.account-page:has(.account-panel > form) .account-panel input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid #353a46;
+  border-radius: 6px;
+  background: #111318;
+  color: #e2e4e9;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 400;
+}
+.account-page:has(.account-panel > form) .account-panel input:focus-visible {
+  outline: 2px solid #8597e8;
+  outline-offset: 2px;
+}
+.account-page:has(.account-panel > form) .modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 2px 0 0;
+}
+.account-page:has(.account-panel > form) .modal-actions .primary-button {
+  flex: 1;
+  justify-content: center;
+}
+.account-page:has(.account-panel > form) .account-panel > .cancel-button {
+  align-self: stretch;
+  border-top: 1px solid #303540;
+  border-radius: 0;
+  padding-top: 16px;
+  background: transparent;
+}
+.account-page:has(.account-panel > form) [role="alert"] {
+  color: #e7adad;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .account-page:has(.account-panel > form) {
+    margin: 16px auto;
+  }
+}
