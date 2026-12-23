@@ -6,7 +6,7 @@ import { DismissibleOverlay } from "./DismissibleOverlay";
 import { LinkedValue, RecordLinkPicker } from "./LinkedRecords";
 import { RecordLinksContext } from "./recordLinksContext";
 import { useAuth } from "./useAuth";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { apiFetch } from "./api";
 import TotalSettings from "./TotalSettings";
 import AccountPage from "./AccountPage";
@@ -20,6 +20,7 @@ import {
   Plus,
   Search,
   Sun,
+  Moon,
   UserCircle,
   X,
   ArrowRight,
@@ -125,7 +126,7 @@ function Sidebar({
   );
 }
 
-function Header({ currentDatabase, currentTable, isAccountPage, onAccount, onBackToOverview, onBackToDatabase }) {
+function Header({ currentDatabase, currentTable, isAccountPage, onAccount, onBackToOverview, onBackToDatabase, theme, onToggleTheme }) {
   return (
     <header className="header">
       <div className="breadcrumb">
@@ -153,8 +154,9 @@ function Header({ currentDatabase, currentTable, isAccountPage, onAccount, onBac
           <Search size={19} />
         </button>
 
-        <button className="icon-button" title="Theme">
-          <Sun size={19} />
+        <button className="icon-button" type="button" title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+          aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} onClick={onToggleTheme}>
+          {theme === "dark" ? <Sun size={19} /> : <Moon size={19} />}
         </button>
 
         <button className="icon-button" title="Account" aria-label="Account" onClick={onAccount}>
@@ -379,10 +381,17 @@ function BlockSettingsModal({ tables, block, onClose, onSave }) {
           {type === "table" && <TableBlockSettings key={"table-settings-" + tableId} fields={fields} config={config} onChange={setConfig} />}
           <TotalSettings key={"total-settings-" + tableId} fields={fields} totals={config.customTotals || []}
             onChange={(totals) => setOption("customTotals", totals)} draft={totalDraft} setDraft={setTotalDraft} />
+          {type === "gallery" && <>
+            <label className="settings-checkbox"><input type="checkbox" checked={config.cardDisplay != null}
+              onChange={(event) => setOption("cardDisplay", event.target.checked ? { ...(table?.cardDisplay || {}) } : null)} />
+              Customize card appearance for this gallery</label>
+            {config.cardDisplay != null && <CardDisplaySettings fields={fields} value={config.cardDisplay}
+              onChange={(value) => setOption("cardDisplay", value)} />}
+          </>}
           {type === "gallery" && config.showData !== false && fields.length > 0 && (
             <fieldset className="block-field-list">
               <legend>Card fields</legend>
-              <p>Card titles and cover images remain visible.</p>
+              <p>Choose the additional fields shown on each card. Card appearance controls the title and cover.</p>
               {fields.map((field) => <label key={field.id}>
                 <input type="checkbox" checked={visibleIds.includes(field.id)} onChange={() => toggleField(field.id)} /> {field.name}
               </label>)}
@@ -547,7 +556,7 @@ function OverviewBlocks({ database, isEditing, onOpenTable, onViewRecord, onSave
               </p>}
               {(table.records || []).length ? (
                 <RecordCards fields={table.fields || []} records={table.records || []}
-                  titleFieldId={table.cardTitleFieldId} readOnly showData={block.config?.showData !== false}
+                  titleFieldId={table.cardTitleFieldId} cardDisplay={block.config?.cardDisplay ?? table.cardDisplay ?? {}} readOnly showData={block.config?.showData !== false}
                   visibleFieldIds={block.config?.fieldIds} overviewTable={table}
                   onViewRecord={(record) => onViewRecord(table.id, record.id)} />
               ) : <div className="overview-block-empty">No records in this table yet.</div>}
@@ -689,7 +698,38 @@ function statusTone(value) {
   return "neutral";
 }
 
-function RecordCards({ fields, records, titleFieldId, selectedId, onSelectRecord, onOpenRecord, readOnly = false, onViewRecord, showData = true, visibleFieldIds, overviewTable }) {
+function CardDisplaySettings({ fields, value = {}, onChange }) {
+  const images = fields.filter((field) => field.type === "Image");
+  const update = (key, next) => onChange({ ...value, [key]: next });
+  return <fieldset className="block-field-list card-display-settings">
+    <legend>Card appearance</legend>
+    <label><input type="checkbox" checked={value.showTitle !== false}
+      onChange={(event) => update("showTitle", event.target.checked)} /> Show card title</label>
+    <label>Cover image
+      <select value={value.imageFieldId ?? "auto"} onChange={(event) => update("imageFieldId",
+        event.target.value === "auto" ? null : event.target.value === "none" ? "none" : Number(event.target.value))}>
+        <option value="auto">Automatic (first image field)</option>
+        <option value="none">No cover image</option>
+        {images.map((field) => <option key={field.id} value={field.id}>{field.name}</option>)}
+      </select>
+    </label>
+    {value.imageFieldId !== "none" && <>
+      <label>Photo fit
+        <select value={value.imageFit || "cover"} onChange={(event) => update("imageFit", event.target.value)}>
+          <option value="cover">Fill frame (may crop)</option>
+          <option value="contain">Show entire photo</option>
+        </select>
+      </label>
+      <label>Photo height
+        <select value={value.imageHeight || 200} onChange={(event) => update("imageHeight", Number(event.target.value))}>
+          <option value={140}>Small</option><option value={200}>Medium</option><option value={300}>Large</option>
+        </select>
+      </label>
+    </>}
+  </fieldset>;
+}
+
+function RecordCards({ fields, records, titleFieldId, cardDisplay = {}, selectedId, onSelectRecord, onOpenRecord, readOnly = false, onViewRecord, showData = true, visibleFieldIds, overviewTable }) {
   const titleField = fields.find((field) => field.id === titleFieldId && field.type === "Text")
     || fields.find((field) => field.type === "Text");
 
@@ -698,16 +738,27 @@ function RecordCards({ fields, records, titleFieldId, selectedId, onSelectRecord
       {records.map((record) => {
         const values = record.values || {};
         const visibleFields = overviewTable ? visibleRecordFields(fields, record, overviewTable) : fields;
-        const imageField = visibleFields.find((field) => field.type === "Image");
-        const title = (titleField && visibleFields.includes(titleField) && values[titleField.id]) || "Untitled Record";
+        const imageField = cardDisplay.imageFieldId === "none" ? null : visibleFields.find((field) =>
+          field.type === "Image" && (cardDisplay.imageFieldId == null || field.id === cardDisplay.imageFieldId));
+        const title = cardDisplay.showTitle !== false && titleField && visibleFields.includes(titleField)
+          ? values[titleField.id] : null;
         const imageUrl = imageField && values[imageField.id];
+        const extraFields = visibleFields.filter((field) => {
+          const value = values[field.id];
+          return showData && (!Array.isArray(visibleFieldIds) || visibleFieldIds.includes(field.id))
+            && field.id !== titleField?.id && field.id !== imageField?.id &&
+            value !== null && value !== undefined && String(value).trim() !== "";
+        });
+        const image = imageUrl && <img className="record-card-image" src={imageUrl} alt={imageField.name}
+          style={{ height: [140, 200, 300].includes(cardDisplay.imageHeight) ? cardDisplay.imageHeight : 200,
+            objectFit: cardDisplay.imageFit === "contain" ? "contain" : "cover" }} />;
         return (
           <article className={selectedId === record.id ? "record-card record-card-selected" : "record-card"} key={record.id}>
             {!readOnly && (
             <button
               type="button"
               className="record-card-select"
-              aria-label={"Select " + title}
+              aria-label={"Select " + (title || "record")}
               aria-pressed={selectedId === record.id}
               onClick={() => onSelectRecord(record)}
               onDoubleClick={() => onOpenRecord(record)}
@@ -715,18 +766,15 @@ function RecordCards({ fields, records, titleFieldId, selectedId, onSelectRecord
               <span className="record-card-selection-mark" aria-hidden="true"><Check size={14} /></span>
             </button>
             )}
-            {imageUrl && <img className="record-card-image" src={imageUrl} alt={String(title)} />}
-            <div className="record-card-content">
-              <h3>{onViewRecord ? (
+            {image && (onViewRecord && !title ? <button type="button" className="record-card-image-button"
+              aria-label={"View record: " + imageField.name} onClick={() => onViewRecord(record)}>{image}</button> : image)}
+            {(title || extraFields.length > 0 || (!image && onViewRecord)) && <div className="record-card-content">
+              {title && <h3>{onViewRecord ? (
                 <button type="button" className="record-detail-link" onClick={() => onViewRecord(record)}
                   aria-label={"View " + title}>{title}</button>
-              ) : title}</h3>
-              {visibleFields.filter((field) => {
-                const value = values[field.id];
-                return showData && (!Array.isArray(visibleFieldIds) || visibleFieldIds.includes(field.id))
-                  && field.id !== titleField?.id && field.id !== imageField?.id &&
-                  value !== null && value !== undefined && String(value).trim() !== "";
-              }).map((field) => {
+              ) : title}</h3>}
+              {!title && !image && onViewRecord && <button type="button" className="record-detail-link" onClick={() => onViewRecord(record)}>View record</button>}
+              {extraFields.map((field) => {
                 const value = values[field.id];
                 const isLink = typeof value === "string" && /^https?:\/\//i.test(value);
                 const isStatus = field.type === "Text" && /status|health/i.test(field.name);
@@ -740,12 +788,12 @@ function RecordCards({ fields, records, titleFieldId, selectedId, onSelectRecord
                     ) : isStatus ? (
                       <span className={"record-status record-status-" + statusTone(value)}>{value}</span>
                     ) : (
-                      <span>{formatCardValue(field, value)}</span>
+                      <span className={field.type === "Text" ? "multiline-value" : undefined}>{formatCardValue(field, value)}</span>
                     )}
                   </div>
                 );
               })}
-            </div>
+            </div>}
           </article>
         );
       })}
@@ -840,7 +888,7 @@ function RecordDetailPage({ table, record, isEditing, onBack, onEdit, onSettings
               const isStatus = field.type === "Text" && /status|health/i.test(field.name);
               return <div className="detail-field" key={field.id}>
                 <dt>{field.name}</dt>
-                <dd>{field.type === "File" ? <FileFieldValue value={value} /> : field.type === "Link" || field.type === "Record Link" ? <LinkedValue field={field} value={value} /> : field.type === "Image" ? <img src={value} alt={field.name} />
+                <dd className={field.type === "Text" ? "multiline-value" : undefined}>{field.type === "File" ? <FileFieldValue value={value} /> : field.type === "Link" || field.type === "Record Link" ? <LinkedValue field={field} value={value} /> : field.type === "Image" ? <img src={value} alt={field.name} />
                   : isLink ? <a href={value} target="_blank" rel="noopener noreferrer">{value}</a>
                   : isStatus ? <span className={"record-status record-status-" + statusTone(value)}>{value}</span>
                   : formatCardValue(field, value)}</dd>
@@ -995,7 +1043,7 @@ function TablePage({
                   {records.map((record) => (
                     <tr key={record.id}>
                       {visibleFields.map((field) => (
-                        <td key={field.id}>
+                        <td key={field.id} className={field.type === "Text" ? "multiline-value" : undefined}>
                           {field.type === "File" ? <FileFieldValue value={record.values?.[field.id]} /> : field.type === "Link" || field.type === "Record Link" ? <LinkedValue field={field} value={record.values?.[field.id]} /> : field.type === "Image" && record.values?.[field.id] ? (
                               <img
                                 className="table-image-thumbnail"
@@ -1035,7 +1083,7 @@ function TablePage({
 
           {view === "cards" && records.length > 0 && (
             <RecordCards
-                titleFieldId={table.cardTitleFieldId}
+                titleFieldId={table.cardTitleFieldId} cardDisplay={table.cardDisplay ?? {}}
               fields={visibleFields}
               records={records}
               selectedId={selectedRecord?.id}
@@ -1255,141 +1303,129 @@ function CreateFieldModal({ onClose, onCreate }) {
   );
 }
 
-function ImageFilePicker({ auth, field, value, onChange, onBusyChange }) {
+function ImageFilePicker({ field, value, selectedFile, onSelect, onRemove }) {
   const [dragging, setDragging] = useState(false);
-  const [filename, setFilename] = useState("");
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [preview, setPreview] = useState("");
+  useEffect(() => {
+    if (!selectedFile) { setPreview(""); return; }
+    const url = URL.createObjectURL(selectedFile);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [selectedFile]);
 
-  async function loadFile(file) {
-    if (!file || loading) return;
-    const supported = ["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif", "image/bmp"];
-    if (!supported.includes(file.type)) {
-      setError("Choose a JPG, PNG, WebP, GIF, AVIF, or BMP image.");
-      return;
+  function choose(file) {
+    if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif", "image/bmp"].includes(file.type)) {
+      setError("Choose a JPG, PNG, WebP, GIF, AVIF, or BMP image."); return;
     }
-    if (file.size > 20 * 1024 * 1024) {
-      setError("Choose an image smaller than 20 MB.");
-      return;
+    if (!file.size || file.size > 20 * 1024 * 1024) {
+      setError("Choose a non-empty image up to 20 MB."); return;
     }
     setError("");
-    setLoading(true);
-    onBusyChange(field.id, true);
-    try {
-      const response = await apiFetch(auth, "/api/uploads", {
-        method: "POST",
-        headers: { "Content-Type": file.type },
-        body: file
-      });
-      if (!response.ok) throw new Error("Image upload failed");
-      const image = await response.json();
-      onChange(image.url);
-      setFilename(file.name);
-    } catch {
-      setError("The image could not be uploaded. Please try again.");
-    } finally {
-      setLoading(false);
-      onBusyChange(field.id, false);
-    }
+    onSelect(file);
   }
-
-  return (
-    <div className="image-picker">
-      <label className="image-picker-label" htmlFor={"image-file-" + field.id}>{field.name}</label>
-      <div
-        className={dragging ? "image-dropzone image-dropzone-active" : "image-dropzone"}
-        onDragOver={(event) => {
-          event.preventDefault();
-          setDragging(true);
-        }}
-        onDragLeave={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false);
-        }}
-        onDrop={(event) => {
-          event.preventDefault();
-          setDragging(false);
-          loadFile(event.dataTransfer.files[0]);
-        }}
-      >
-        <label className="image-browse" htmlFor={"image-file-" + field.id}>
-          <input
-            id={"image-file-" + field.id}
-            className="image-file-input"
-            type="file"
-            accept="image/*"
-            disabled={loading}
-            onChange={(event) => {
-              loadFile(event.target.files[0]);
-              event.target.value = "";
-            }}
-          />
-          <ImagePlus size={22} />
-          <span>{loading ? "Uploading image..." : "Browse files"}</span>
-          <small>or drag and drop an image here</small>
-        </label>
-      </div>
-      {error && <p className="image-picker-error" role="alert">{error}</p>}
-      {value && (
-        <div className="image-picker-preview">
-          <img src={value} alt={field.name + " preview"} />
-          <span>{filename || "Current image"}</span>
-          <button
-            type="button"
-            className="record-action-button record-action-delete"
-            disabled={loading}
-            onClick={() => {
-              onChange("");
-              setFilename("");
-            }}
-          >
-            Remove
-          </button>
-        </div>
-      )}
+  return <div className="image-picker">
+    <label className="image-picker-label" htmlFor={"image-file-" + field.id}>{field.name}</label>
+    <div className={dragging ? "image-dropzone image-dropzone-active" : "image-dropzone"}
+      onDragOver={event => { event.preventDefault(); setDragging(true); }}
+      onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false); }}
+      onDrop={event => { event.preventDefault(); setDragging(false); choose(event.dataTransfer.files[0]); }}>
+      <label className="image-browse" htmlFor={"image-file-" + field.id}>
+        <input id={"image-file-" + field.id} className="image-file-input" type="file" accept="image/*"
+          onChange={event => { choose(event.target.files[0]); event.target.value = ""; }} />
+        <ImagePlus size={22} /><span>Browse files</span><small>or drag and drop an image here</small>
+      </label>
     </div>
-  );
+    {error && <p className="image-picker-error" role="alert">{error}</p>}
+    {(selectedFile || value) && <div className="image-picker-preview">
+      {(selectedFile ? preview : value) && <img src={selectedFile ? preview : value} alt={field.name + " preview"} />}
+      <span>{selectedFile?.name || "Current image"}</span>
+      <button type="button" className="record-action-button record-action-delete" onClick={onRemove}>Remove</button>
+    </div>}
+  </div>;
 }
 
-function discardUpload(url) {
-  fetch(url, { method: "DELETE", credentials: "include", keepalive: true }).catch(() => {});
+async function uploadSelectedFile(auth, tableId, field, file) {
+  const image = field.type === "Image";
+  const response = await apiFetch(auth, image ? "/api/uploads" : "/api/databases/tables/" + tableId + "/files", {
+    method: "POST",
+    headers: image ? { "Content-Type": file.type } : {
+      "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name)
+    },
+    body: file
+  });
+  if (!response.ok) throw new Error("Upload failed");
+  const saved = await response.json();
+  return image ? { value: saved.url, cleanup: "/api/uploads", body: { url: saved.url } } : {
+    value: "roddy-stored-file:" + JSON.stringify(saved),
+    cleanup: "/api/databases/tables/" + tableId + "/files/" + saved.id
+  };
+}
+
+async function discardNewUpload(auth, upload) {
+  try {
+    await apiFetch(auth, upload.cleanup, { method: "DELETE", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(upload.body || {}) });
+  } catch { /* The server may be unavailable. */ }
+}
+
+function GrowingTextField({ field, value, onChange }) {
+  const input = useRef(null);
+  useLayoutEffect(() => {
+    const resize = () => {
+      const element = input.current;
+      if (!element) return;
+      element.style.height = "auto";
+      element.style.height = (element.scrollHeight + 2) + "px";
+    };
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [value]);
+  return <textarea ref={input} id={"record-" + field.id} className="record-text-input" rows={3}
+    placeholder={"Enter " + field.name} value={value} onChange={event => onChange(event.target.value)} />;
 }
 
 function CreateRecordModal({ auth, tableId, fields, record, onClose, onCreate }) {
-  const uploadedFiles = useRef(new Set());
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    const files = uploadedFiles.current;
-    return () => {
-      mounted.current = false;
-      for (const url of files) discardUpload(url);
-      files.clear();
-    };
-  }, []);
+  const [selectedFiles, setSelectedFiles] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const [values, setValues] = useState(record?.values || {});
-  const [loadingImages, setLoadingImages] = useState(() => new Set());
-
-  function setImageBusy(id, busy) {
-    setLoadingImages((current) => {
-      const next = new Set(current);
-      if (busy) next.add(id);
-      else next.delete(id);
-      return next;
-    });
+  function selectFile(id, file) {
+    setSelectedFiles(current => ({ ...current, [id]: file }));
+    setSaveError("");
   }
-
+  function removeFile(id) {
+    setSelectedFiles(current => { const next = { ...current }; delete next[id]; return next; });
+    setFieldValue(id, "");
+  }
   function setFieldValue(id, value) {
-    setValues((current) => ({ ...current, [id]: value }));
+    setValues(current => ({ ...current, [id]: value }));
   }
-
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
-    if (loadingImages.size > 0) return;
-
-    onCreate({
-      id: record?.id ?? Date.now(),
-      values
-    });
+    if (saving) return;
+    setSaving(true);
+    setSaveError("");
+    const uploads = [];
+    const finalValues = { ...values };
+    try {
+      for (const field of fields) {
+        const file = selectedFiles[field.id];
+        if (!file) continue;
+        const upload = await uploadSelectedFile(auth, tableId, field, file);
+        uploads.push(upload);
+        finalValues[field.id] = upload.value;
+      }
+      const saved = await onCreate({ id: record?.id ?? Date.now(), values: finalValues });
+      if (!saved) throw new Error("Record not saved");
+    } catch {
+      await Promise.all(uploads.map(upload => discardNewUpload(auth, upload)));
+      setSaveError("The record could not be saved. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -1397,9 +1433,9 @@ function CreateRecordModal({ auth, tableId, fields, record, onClose, onCreate })
       className="modal-overlay"
       
       
-      onDismiss={onClose}
+      onDismiss={saving ? undefined : onClose}
     >
-      <div className="modal" onClick={(event) => event.stopPropagation()}>
+      <div className="modal record-editor-modal" onClick={(event) => event.stopPropagation()}>
         <div className="modal-header">
           <div>
             <h2>{record ? "Edit Record" : "Add Record"}</h2>
@@ -1409,55 +1445,52 @@ function CreateRecordModal({ auth, tableId, fields, record, onClose, onCreate })
           <button
             type="button"
             className="icon-button"
-            onClick={onClose}
+            onClick={onClose} disabled={saving}
           >
             <X size={18} />
           </button>
         </div>
 
         <form onSubmit={handleSubmit}>
+          <fieldset disabled={saving} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
             {fields.map((field) => field.type === "File" ? (
               <FileFieldPicker key={field.id} auth={auth} tableId={tableId} field={field} value={values[field.id] || ""}
-                onUploaded={url => mounted.current ? uploadedFiles.current.add(url) : discardUpload(url)}
-                onChange={(value) => setFieldValue(field.id, value)} onBusyChange={setImageBusy} />
+                selectedFile={selectedFiles[field.id]} onSelect={file => selectFile(field.id, file)}
+                onRemove={() => removeFile(field.id)} />
             ) : field.type === "Record Link" ? (
               <RecordLinkPicker key={field.id} field={field} value={values[field.id] || ""}
                 onChange={(value) => setFieldValue(field.id, value)} />
             ) : field.type === "Image" ? (
               <ImageFilePicker
-                auth={auth}
                 key={field.id}
                 field={field}
                 value={values[field.id] || ""}
-                onChange={(value) => setFieldValue(field.id, value)}
-                onBusyChange={setImageBusy}
+                selectedFile={selectedFiles[field.id]}
+                onSelect={file => selectFile(field.id, file)}
+                onRemove={() => removeFile(field.id)}
               />
             ) : (
               <div key={field.id}>
                 <label htmlFor={"record-" + field.id}>{field.name}</label>
-                <input
+                {field.type === "Text" ? <GrowingTextField field={field} value={values[field.id] ?? ""}
+                  onChange={value => setFieldValue(field.id, value)} /> : <input
                   id={"record-" + field.id}
                   type={field.type === "Number" ? "number" : field.type === "Date" ? "date" : field.type === "Link" ? "url" : "text"}
                   pattern={field.type === "Link" ? "https?://.+" : undefined}
                   placeholder={field.type === "Link" ? "https://example.com" : "Enter " + field.name}
                   value={values[field.id] ?? ""}
                   onChange={(event) => setFieldValue(field.id, event.target.value)}
-                />
+                />}
               </div>
             ))}
+          </fieldset>
 
+          {saveError && <p role="alert">{saveError}</p>}
           <div className="modal-actions">
-            <button
-              type="button"
-              className="cancel-button"
-              onClick={onClose}
-            >
-              Cancel
-            </button>
-
-            <button type="submit" className="primary-button" disabled={loadingImages.size > 0}>
+            <button type="button" className="cancel-button" onClick={onClose} disabled={saving}>Cancel</button>
+            <button type="submit" className="primary-button" disabled={saving}>
               <Plus size={16} />
-              {record ? "Edit Record" : "Add Record"}
+              {saving ? "Saving..." : record ? "Edit Record" : "Add Record"}
             </button>
           </div>
         </form>
@@ -1719,6 +1752,7 @@ function TableSettingsModal({
     () => Object.fromEntries((table.fields || []).map((field) => [field.id, field.name]))
   );
   const [confirmation, setConfirmation] = useState(null);
+  const [cardDisplay, setCardDisplay] = useState(table.cardDisplay || {});
   const [titleFieldId, setTitleFieldId] = useState(table.cardTitleFieldId == null ? "" : String(table.cardTitleFieldId));
   const [publicEndpointEnabled, setPublicEndpointEnabled] = useState(table.publicEndpointEnabled ?? false);
   const [publicEndpointId, setPublicEndpointId] = useState(table.publicEndpointId ?? "");
@@ -1817,7 +1851,8 @@ function TableSettingsModal({
         enabled: publicEndpointEnabled,
         endpointId: publicEndpointId,
         apiKey: publicApiKey
-      } : null
+      } : null,
+      cardDisplay
     );
     if (!result) return;
     onClose();
@@ -1902,6 +1937,7 @@ function TableSettingsModal({
                   <option key={field.id} value={field.id}>{field.name}</option>
                 ))}
               </select>
+              <CardDisplaySettings fields={table.fields || []} value={cardDisplay} onChange={setCardDisplay} />
               <h3 className="settings-section-title">Read-only API endpoint</h3>
               <label className="settings-checkbox">
                 <input
@@ -2023,6 +2059,10 @@ function TableSettingsModal({
 
 function App() {
   const publicDatabaseId = window.location.pathname.match(/^\/public\/databases\/([^/]+)$/)?.[1] || null;
+  const [theme, setTheme] = useState(() => {
+    try { return localStorage.getItem("roddydb-theme") === "light" ? "light" : "dark"; }
+    catch { return "dark"; }
+  });
   const [databases, setDatabases] = useState([]);
   const [isAccountPage, setIsAccountPage] = useState(false);
   const [currentDatabaseId, setCurrentDatabaseId] = useState(null);
@@ -2046,6 +2086,11 @@ function App() {
   const [pinBusy, setPinBusy] = useState(false);
 
 
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem("roddydb-theme", theme); } catch { /* Theme still works for this session. */ }
+  }, [theme]);
 
   const auth = useAuth();
   const cognitoProfile = auth.user?.profile;
@@ -2491,8 +2536,9 @@ function App() {
       );
 
       setIsRecordModalOpen(false);
+      return true;
     } catch {
-      alert("Could not save the record. Please try again.");
+      return false;
     }
   }
 
@@ -2558,7 +2604,7 @@ function App() {
     }
   }
 
-  async function saveTableSettings(name, fieldNames, cardTitleFieldId, endpointConfig) {
+  async function saveTableSettings(name, fieldNames, cardTitleFieldId, endpointConfig, cardDisplay) {
     const tableId = currentTableId;
     const fields = Object.fromEntries(
       (currentTable?.fields || []).map((field) => [field.id, fieldNames[field.id].trim()])
@@ -2567,7 +2613,7 @@ function App() {
       const response = await apiFetch(auth, "/api/databases/tables/" + tableId + "/settings", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, fields, cardTitleFieldId })
+        body: JSON.stringify({ name, fields, cardTitleFieldId, cardDisplay })
       });
       if (!response.ok) throw new Error("Could not save settings");
       const saved = await response.json();
@@ -2575,6 +2621,7 @@ function App() {
         ...table,
         name: saved.name,
         cardTitleFieldId: saved.card_title_field_id,
+        cardDisplay: saved.card_display || {},
         fields: (table.fields || []).map((field) => ({
           ...field,
           name: fields[field.id]
@@ -2794,8 +2841,9 @@ function App() {
       }), tableId);
 
       setEditingRecord(null);
+      return true;
     } catch {
-      alert("Could not update the record. Please try again.");
+      return false;
     }
   }
 
@@ -2827,6 +2875,8 @@ function App() {
           isAccountPage={isAccountPage} onAccount={openAccount}
           currentDatabase={currentDatabase}
           currentTable={currentTable}
+          theme={theme}
+          onToggleTheme={() => setTheme(current => current === "dark" ? "light" : "dark")}
           onBackToOverview={goToWorkspace}
           onBackToDatabase={() => {
             setCurrentTableId(null);
