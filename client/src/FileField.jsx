@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { FileUp } from "lucide-react";
-import { apiFetch } from "./api";
 
 const legacyPrefix = "roddy-file:";
 const storedPrefix = "roddy-stored-file:";
@@ -37,54 +36,34 @@ export function FileFieldValue({ value }) {
     onClick={event => event.stopPropagation()}>{file.name}</a>;
 }
 
-export function FileFieldPicker({ auth, tableId, field, value, onChange, onBusyChange, onUploaded }) {
+export function FileFieldPicker({ field, value, selectedFile, onSelect, onRemove }) {
   const [error, setError] = useState("");
   const [dragging, setDragging] = useState(false);
-  const [busy, setBusy] = useState(false);
   const file = parseFile(value);
-  async function loadFile(selected) {
-    if (!selected || busy) return;
+  function choose(selected) {
+    if (!selected) return;
     if (!selected.size || selected.size > maxBytes) {
-      setError("Choose a non-empty file up to 20 MB.");
-      return;
+      setError("Choose a non-empty file up to 20 MB."); return;
     }
     setError("");
-    setBusy(true);
-    onBusyChange(field.id, true);
-    try {
-      const response = await apiFetch(auth, "/api/databases/tables/" + tableId + "/files", {
-        method: "POST",
-        headers: { "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(selected.name) },
-        body: selected
-      });
-      if (!response.ok) throw new Error("Upload failed");
-      const saved = await response.json();
-      onUploaded(fileUrl(saved));
-      onChange(storedPrefix + JSON.stringify(saved));
-    } catch {
-      setError("The file could not be uploaded. Please try again.");
-    } finally {
-      setBusy(false);
-      onBusyChange(field.id, false);
-    }
+    onSelect(selected);
   }
   return <div className="image-picker">
     <label className="image-picker-label" htmlFor={"file-field-" + field.id}>{field.name}</label>
     <div className={dragging ? "image-dropzone image-dropzone-active" : "image-dropzone"}
       onDragOver={e => { e.preventDefault(); setDragging(true); }}
       onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget)) setDragging(false); }}
-      onDrop={e => { e.preventDefault(); setDragging(false); loadFile(e.dataTransfer.files[0]); }}>
+      onDrop={e => { e.preventDefault(); setDragging(false); choose(e.dataTransfer.files[0]); }}>
       <label className="image-browse" htmlFor={"file-field-" + field.id}>
-        <input className="image-file-input" type="file" id={"file-field-" + field.id} disabled={busy}
-          onChange={e => { loadFile(e.target.files[0]); e.target.value = ""; }} />
-        <FileUp size={22} /><span>{busy ? "Uploading file..." : "Browse files"}</span>
-        <small>or drag and drop a file, up to 20 MB</small>
+        <input className="image-file-input" type="file" id={"file-field-" + field.id}
+          onChange={e => { choose(e.target.files[0]); e.target.value = ""; }} />
+        <FileUp size={22} /><span>Browse files</span><small>or drag and drop a file, up to 20 MB</small>
       </label>
     </div>
     {error && <p className="image-picker-error" role="alert">{error}</p>}
-    {file && <div className="image-picker-preview"><FileFieldValue value={value} />
-      <button type="button" className="record-action-button record-action-delete" disabled={busy}
-        onClick={() => onChange("")}>Remove</button>
+    {(selectedFile || file) && <div className="image-picker-preview">
+      {selectedFile ? <span>{selectedFile.name}</span> : <FileFieldValue value={value} />}
+      <button type="button" className="record-action-button record-action-delete" onClick={onRemove}>Remove</button>
     </div>}
   </div>;
 }

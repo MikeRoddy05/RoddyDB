@@ -97,6 +97,7 @@ router.get("/", async (req, res) => {
           name: table.name,
           savedViews: table.saved_views ?? [],
           cardTitleFieldId: table.card_title_field_id ?? null,
+          cardDisplay: table.card_display || {},
           detailFieldIds: table.detail_field_ids ?? null,
           publicEndpointEnabled: table.public_endpoint_enabled ?? false,
           publicEndpointId: table.public_endpoint_id ?? null,
@@ -503,6 +504,15 @@ router.put("/tables/:tableId/settings", async (req, res) => {
   const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
   const fields = req.body?.fields;
   const cardTitleFieldId = req.body?.cardTitleFieldId ?? null;
+  const display = req.body?.cardDisplay ?? {};
+  if (!display || typeof display !== "object" || Array.isArray(display) ||
+      (display.showTitle !== undefined && typeof display.showTitle !== "boolean") ||
+      (display.imageFieldId != null && display.imageFieldId !== "none" &&
+        (!Number.isInteger(display.imageFieldId) || display.imageFieldId < 1)) ||
+      (display.imageFit !== undefined && !["cover", "contain"].includes(display.imageFit)) ||
+      (display.imageHeight !== undefined && ![140, 200, 300].includes(display.imageHeight))) {
+    return res.status(400).json({ error: "Invalid card appearance" });
+  }
   if ((cardTitleFieldId !== null && (!Number.isInteger(cardTitleFieldId) || cardTitleFieldId < 1)) ||
       !/^[1-9][0-9]*$/.test(req.params.tableId) || !name ||
       !fields || typeof fields !== "object" || Array.isArray(fields) ||
@@ -526,9 +536,17 @@ router.put("/tables/:tableId/settings", async (req, res) => {
           return res.status(400).json({ error: "Invalid card title field" });
         }
       }
+      if (Number.isInteger(display.imageFieldId)) {
+        const image = await connection.query("SELECT id FROM roddy_fields WHERE id = $1 AND table_id = $2 AND type = 'Image'",
+          [display.imageFieldId, req.params.tableId]);
+        if (!image.rows.length) {
+          await connection.query("ROLLBACK");
+          return res.status(400).json({ error: "Invalid cover image field" });
+        }
+      }
       const table = await connection.query(
-      "UPDATE roddy_tables SET name = $2, card_title_field_id = $3 WHERE id = $1 RETURNING id, name, card_title_field_id",
-      [req.params.tableId, name, cardTitleFieldId]
+      "UPDATE roddy_tables SET name = $2, card_title_field_id = $3, card_display = $4::jsonb WHERE id = $1 RETURNING id, name, card_title_field_id, card_display",
+      [req.params.tableId, name, cardTitleFieldId, JSON.stringify(display)]
     );
     if (!table.rows.length) {
       await connection.query("ROLLBACK");
@@ -832,6 +850,12 @@ function blockOptions(body) {
   const input = body?.config || {};
   const id = (value) => Number.isInteger(value) && value > 0 ? value : null;
   const config = {
+    cardDisplay: type === "gallery" && input.cardDisplay && typeof input.cardDisplay === "object" ? {
+      showTitle: input.cardDisplay.showTitle !== false,
+      imageFieldId: input.cardDisplay.imageFieldId === "none" ? "none" : id(input.cardDisplay.imageFieldId),
+      imageFit: input.cardDisplay.imageFit === "contain" ? "contain" : "cover",
+      imageHeight: [140, 200, 300].includes(input.cardDisplay.imageHeight) ? input.cardDisplay.imageHeight : 200
+    } : null,
     showData: input.showData !== false,
     showTotal: input.showTotal !== false,
     layoutWidth: [4, 6, 8, 12].includes(input.layoutWidth) ? input.layoutWidth : 12,
