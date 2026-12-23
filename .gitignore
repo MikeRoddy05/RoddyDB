@@ -23,7 +23,7 @@ server/*.log
 *.sqlite
 *.sqlite3
 *.db
-*.sqlite-journa
+*.sqlite-journal
 
 # Logs
 *.log
