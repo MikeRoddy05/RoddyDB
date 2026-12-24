@@ -1,4 +1,5 @@
 import { downloadDatabaseArchive } from "./databaseExport";
+import { readDatabaseImport, readDatabaseFolderImport, readDirectoryFiles, readTableFolderImport } from "./databaseImport";
 import { TableViewControls } from "./TableViewControls";
 import { applyTableView, defaultTableView, normalizeTableView } from "./tableViews";
 import { FileFieldPicker, FileFieldValue } from "./FileField";
@@ -19,7 +20,7 @@ import {
   Database,
   Table2,
   Plus,
-  Search,
+
   Sun,
   Moon,
   UserCircle,
@@ -127,7 +128,8 @@ function Sidebar({
   );
 }
 
-function Header({ currentDatabase, currentTable, isAccountPage, onAccount, onBackToOverview, onBackToDatabase, theme, onToggleTheme }) {
+function Header({ currentDatabase, currentTable, isAccountPage, onAccount, onBackToOverview, onBackToDatabase, theme, onToggleTheme, isAuthenticated = false, accountName }) {
+  const accountInitial = accountName?.trim()?.charAt(0).toUpperCase() || "U";
   return (
     <header className="header">
       <div className="breadcrumb">
@@ -151,17 +153,18 @@ function Header({ currentDatabase, currentTable, isAccountPage, onAccount, onBac
       </div>
 
       <div className="header-actions">
-        <button className="icon-button" title="Search">
-          <Search size={19} />
-        </button>
+
 
         <button className="icon-button" type="button" title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
           aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} onClick={onToggleTheme}>
           {theme === "dark" ? <Sun size={19} /> : <Moon size={19} />}
         </button>
 
-        <button className="icon-button" title="Account" aria-label="Account" onClick={onAccount}>
-          <UserCircle size={21} />
+        <button className="icon-button" type="button"
+          title={isAuthenticated ? (accountName ? "Signed in as " + accountName : "Signed in") : "Sign in"}
+          aria-label={isAuthenticated ? (accountName ? "Account, signed in as " + accountName : "Signed-in account") : "Sign in"}
+          onClick={onAccount}>
+          {isAuthenticated ? <span className="account-avatar" aria-hidden="true"><span className="account-avatar-initial">{accountInitial}</span></span> : <UserCircle size={21} />}
         </button>
       </div>
     </header>
@@ -172,7 +175,9 @@ function Dashboard({
   databases, followingDatabases, ownerName,
   onCreateDatabase,
   onOpenDatabase,
-  onOpenFollowingDatabase
+  onOpenFollowingDatabase,
+  onOpenSettings,
+  isAuthenticated
 }) {
   if (databases.length === 0 && followingDatabases.length === 0) {
     return (
@@ -188,6 +193,9 @@ function Dashboard({
             <Plus size={18} />
             Create Database
           </button>
+          {isAuthenticated && <button type="button" className="table-settings-trigger" aria-label="Overview settings" title="Overview settings" onClick={onOpenSettings}>
+            <Settings size={18} />
+          </button>}
         </div>
       </main>
     );
@@ -198,7 +206,12 @@ function Dashboard({
       <div className="overview">
         <div className="overview-heading">
           <div>
-            <h1>Overview</h1>
+            <div className="table-title">
+              <h1>Overview</h1>
+              {isAuthenticated && <button type="button" className="table-settings-trigger" aria-label="Overview settings" title="Overview settings" onClick={onOpenSettings}>
+                <Settings size={18} />
+              </button>}
+            </div>
             <p>Your databases and workspace activity.</p>
           </div>
 
@@ -1118,6 +1131,118 @@ function TablePage({
   );
 }
 
+function ImportModal({ kind, onClose, onImport }) {
+  const [file, setFile] = useState(null);
+  const [folderImport, setFolderImport] = useState(null);
+  const [selectedTables, setSelectedTables] = useState([]);
+  const [databaseSource, setDatabaseSource] = useState("zip");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const isDatabase = kind === "database";
+  const folderMode = !isDatabase || databaseSource === "folder";
+  const folderInput = useRef(null);
+  const hasDirectoryPicker = typeof window.showDirectoryPicker === "function";
+  useEffect(() => {
+    if (folderMode) {
+      folderInput.current?.setAttribute("webkitdirectory", "");
+      folderInput.current?.setAttribute("directory", "");
+    } else {
+      folderInput.current?.removeAttribute("webkitdirectory");
+      folderInput.current?.removeAttribute("directory");
+    }
+  }, [folderMode]);
+  async function processFolderFiles(files) {
+    setFolderImport(null); setSelectedTables([]); setError("");
+    setBusy(true); setStatus("Reading selected folder…");
+    try {
+      const imported = isDatabase ? await readDatabaseFolderImport(files) : await readTableFolderImport(files);
+      setFolderImport(imported);
+      setSelectedTables(isDatabase ? [] : imported.tables.map((table) => table.path));
+    } catch (failure) {
+      if (failure.name !== "AbortError") setError(failure.message || "Could not read the selected folder.");
+    } finally {
+      setBusy(false); setStatus("");
+    }
+  }
+  async function selectFolder() {
+    if (typeof window.showDirectoryPicker === "function") {
+      try {
+        const directory = await window.showDirectoryPicker({ mode: "read" });
+        await processFolderFiles(await readDirectoryFiles(directory));
+      } catch (failure) {
+        if (failure.name !== "AbortError") setError(failure.message || "Could not read the selected folder.");
+      }
+    } else {
+      folderInput.current?.click();
+    }
+  }
+  function selectFolderFiles(event) {
+    const files = [...(event.target.files || [])];
+    event.target.value = "";
+    if (files.length) processFolderFiles(files);
+  }
+  async function submit(event) {
+    event.preventDefault();
+    if (busy || (isDatabase ? (databaseSource === "zip" ? !file : !folderImport) : !folderImport || !selectedTables.length)) return;
+    setBusy(true); setError(""); setStatus("Reading import…");
+    try {
+      const payload = isDatabase
+        ? databaseSource === "zip" ? { format: "zip", file } : { format: "folder", archive: folderImport }
+        : { files: folderImport.files, tables: folderImport.tables.filter((table) => selectedTables.includes(table.path)) };
+      await onImport(payload, setStatus); onClose();
+    }
+    catch (failure) { setError(failure.message || "The import failed. Please check the file and try again."); }
+    finally { setBusy(false); setStatus(""); }
+  }
+  const canSubmit = isDatabase
+    ? (databaseSource === "zip" ? !!file : !!folderImport)
+    : !!folderImport && selectedTables.length > 0;
+  return <DismissibleOverlay className="modal-overlay" onDismiss={busy ? undefined : onClose}>
+    <div className="modal" role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
+      <div className="modal-header"><div><h2>Import {isDatabase ? "Database" : "Table"}</h2>
+        <p>{isDatabase ? "Choose a backup ZIP or an extracted database folder. Imports require the expected Tables structure." : "Choose the exported Tables folder to preview its tables and bundled photos and files."}</p></div>
+        <button className="icon-button" type="button" onClick={onClose} disabled={busy}><X size={18} /></button></div>
+      <form onSubmit={submit}>
+        {isDatabase && <div className="import-source-switch" role="group" aria-label="Database import source">
+          <button type="button" className={databaseSource === "zip" ? "view-active" : ""} disabled={busy}
+            onClick={() => { setDatabaseSource("zip"); setFile(null); setFolderImport(null); setError(""); }}>ZIP archive</button>
+          <button type="button" className={databaseSource === "folder" ? "view-active" : ""} disabled={busy}
+            onClick={() => { setDatabaseSource("folder"); setFile(null); setFolderImport(null); setError(""); }}>Folder</button>
+        </div>}
+        {isDatabase && databaseSource === "zip" ? <>
+          <label htmlFor="import-file">Database backup (.zip)</label>
+          <input id="import-file" type="file" accept=".zip,application/zip" disabled={busy}
+            onChange={(event) => setFile(event.target.files?.[0] || null)} required />
+        </> : <>
+          <label>{isDatabase ? "Database folder" : "Tables folder"}</label>
+          {hasDirectoryPicker && <button type="button" className="cancel-button" onClick={selectFolder} disabled={busy}>
+            {folderImport ? "Choose a different folder" : "Choose folder…"}
+          </button>}
+          {!hasDirectoryPicker && <button type="button" className="cancel-button" onClick={selectFolder} disabled={busy}>
+            {folderImport ? "Choose a different folder" : "Choose folder…"}
+          </button>}
+          <input ref={folderInput} className="import-folder-input" type="file" multiple
+            onChange={selectFolderFiles} aria-label="Select folder contents" />
+        </>}
+        {isDatabase && databaseSource === "folder" && folderImport && <p role="status">Validated {folderImport.tables.length} table(s) in “{folderImport.name}”.</p>}
+        {!isDatabase && folderImport && <fieldset disabled={busy} className="import-table-selection">
+          <legend>Select tables to import</legend>
+          {folderImport.tables.map((table) => <label key={table.path} className="settings-checkbox">
+            <input type="checkbox" checked={selectedTables.includes(table.path)}
+              onChange={() => setSelectedTables((current) => current.includes(table.path)
+                ? current.filter((path) => path !== table.path) : [...current, table.path])} />
+            <span><strong>{table.name}</strong><small>{table.fields.length} fields · {table.rows.length} records</small></span>
+          </label>)}
+        </fieldset>}
+        {status && <p role="status">{status}</p>}{error && <p role="alert" className="image-picker-error">{error}</p>}
+        <div className="modal-actions"><button type="button" className="cancel-button" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="primary-button" disabled={busy || !canSubmit}>{busy ? "Importing…" : "Import"}</button></div>
+      </form>
+    </div>
+  </DismissibleOverlay>;
+}
+
 function CreateDatabaseModal({ onClose, onCreate }) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -1434,8 +1559,8 @@ function CreateRecordModal({ auth, tableId, fields, record, onClose, onCreate })
   return (
     <DismissibleOverlay
       className="modal-overlay"
-      
-      
+
+
       onDismiss={saving ? undefined : onClose}
     >
       <div className="modal record-editor-modal" onClick={(event) => event.stopPropagation()}>
@@ -1535,7 +1660,25 @@ function DeleteRecordModal({ onClose, onConfirm }) {
   );
 }
 
-function DatabaseSettingsModal({ database, onClose, onSave, onDelete }) {
+function OverviewSettingsModal({ onClose, onImportDatabase }) {
+  return <DismissibleOverlay className="modal-overlay" onDismiss={onClose}>
+    <div className="modal" role="dialog" aria-modal="true" aria-labelledby="overview-settings-title"
+      onClick={(event) => event.stopPropagation()}>
+      <div className="modal-header"><div><h2 id="overview-settings-title">Overview Settings</h2>
+        <p>Manage databases in your workspace.</p></div>
+        <button type="button" className="icon-button" aria-label="Close settings" onClick={onClose}><X size={18} /></button>
+      </div>
+      <section className="settings-export">
+        <h3>Import Database</h3>
+        <p>Import a RoddyDB backup ZIP with its tables, records, and attachments.</p>
+        <button type="button" className="cancel-button" onClick={onImportDatabase}>Import Database</button>
+      </section>
+      <div className="modal-actions"><button type="button" className="cancel-button" onClick={onClose}>Close</button></div>
+    </div>
+  </DismissibleOverlay>;
+}
+
+function DatabaseSettingsModal({ database, onClose, onSave, onDelete, onImportTable }) {
   const [name, setName] = useState(database.name);
   const [description, setDescription] = useState(database.description || "");
   const [confirming, setConfirming] = useState(false);
@@ -1709,6 +1852,11 @@ function DatabaseSettingsModal({ database, onClose, onSave, onDelete }) {
                 </>}
               </section>
               <section className="settings-export">
+                <h3>Import Table</h3>
+                <p>Import records and text columns from a CSV file into this database.</p>
+                <button type="button" className="cancel-button" disabled={busy} onClick={onImportTable}>Import Table</button>
+              </section>
+              <section className="settings-export">
                 <h3>Export Database</h3>
                 <p>Download a ZIP containing this database, its records, views, and attached files.</p>
                 <button type="button" className="cancel-button" disabled={busy} onClick={exportDatabase}>
@@ -1754,6 +1902,7 @@ function TableSettingsModal({
   const [fieldNames, setFieldNames] = useState(
     () => Object.fromEntries((table.fields || []).map((field) => [field.id, field.name]))
   );
+  const [fieldTypes, setFieldTypes] = useState(() => Object.fromEntries((table.fields || []).map((field) => [field.id, field.type])));
   const [confirmation, setConfirmation] = useState(null);
   const [cardDisplay, setCardDisplay] = useState(table.cardDisplay || {});
   const [titleFieldId, setTitleFieldId] = useState(table.cardTitleFieldId == null ? "" : String(table.cardTitleFieldId));
@@ -1849,6 +1998,7 @@ function TableSettingsModal({
     const result = await onSave(
       name.trim(),
       fieldNames,
+      fieldTypes,
       titleFieldId ? Number(titleFieldId) : null,
       endpointChanged ? {
         enabled: publicEndpointEnabled,
@@ -2018,7 +2168,7 @@ function TableSettingsModal({
                 {(table.fields || []).map((field) => (
                   <div className="settings-field" key={field.id}>
                     <div>
-                      <label htmlFor={"settings-field-" + field.id}>{field.type}</label>
+                      <label htmlFor={"settings-field-" + field.id}>Field name</label>
                       <input
                         id={"settings-field-" + field.id}
                         value={fieldNames[field.id] ?? ""}
@@ -2028,6 +2178,14 @@ function TableSettingsModal({
                         }))}
                         required
                       />
+                    </div>
+                    <div><label htmlFor={"settings-type-" + field.id}>Field type</label>
+                      <select id={"settings-type-" + field.id} value={fieldTypes[field.id] || field.type}
+                        disabled={field.type === "File" || field.type === "Image"}
+                        title={field.type === "File" || field.type === "Image" ? "File and Image field types cannot be changed." : undefined}
+                        onChange={(event) => setFieldTypes((current) => ({ ...current, [field.id]: event.target.value }))}>
+                        {["Text", "Number", "Date", "Link", "Record Link", ...(field.type === "Image" ? ["Image"] : []), ...(field.type === "File" ? ["File"] : [])].map((type) => <option key={type}>{type}</option>)}
+                      </select>
                     </div>
                     <button
                       type="button"
@@ -2080,6 +2238,8 @@ function App() {
   const [detailSelection, setDetailSelection] = useState(null);
   const [isDetailSettingsOpen, setIsDetailSettingsOpen] = useState(false);
   const [isDatabaseModalOpen, setIsDatabaseModalOpen] = useState(false);
+  const [isOverviewSettingsOpen, setIsOverviewSettingsOpen] = useState(false);
+  const [importKind, setImportKind] = useState(null);
   const [isTableModalOpen, setIsTableModalOpen] = useState(false);
   const [isFieldModalOpen, setIsFieldModalOpen] = useState(false);
   const [isRecordModalOpen, setIsRecordModalOpen] = useState(false);
@@ -2428,6 +2588,140 @@ function App() {
     }
   }
 
+  async function importCsvIntoDatabase(tableId, parsed, archiveFiles, updateStatus = () => {}, skipMissingAttachments = false) {
+    const attachmentReference = (value) => {
+      if (typeof value !== "string") return null;
+      const path = value.replace(/^\uFEFF/, "").trim().replace(/\\/g, "/").replace(/^\.\//, "");
+      const match = path.match(/^Tables\/(Photos|Files)\/(.+)$/i);
+      return match ? { path, kind: match[1].toLowerCase() } : null;
+    };
+    const findAsset = (reference) => {
+      if (!archiveFiles || !reference) return null;
+      const normalized = reference.path.toLowerCase();
+      const key = [...archiveFiles.keys()].find((path) => path.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase() === normalized);
+      return key ? archiveFiles.get(key) : null;
+    };
+    const fields = [];
+    for (const [index, fieldName] of parsed.fields.entries()) {
+      const examples = parsed.rows.map((row) => row[index]).filter(Boolean);
+      const asset = examples.map(attachmentReference).find(Boolean);
+      const type = asset ? (asset.kind === "photos" ? "Image" : "File") : "Text";
+      const response = await apiFetch(auth, `/api/databases/tables/${tableId}/fields`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: fieldName || `Field ${index + 1}`, type })
+      });
+      if (!response.ok) throw new Error(`Could not create field “${fieldName}”.`);
+      fields.push(await response.json());
+    }
+    const records = [];
+    for (const [rowIndex, row] of parsed.rows.entries()) {
+      const values = {};
+      for (const [index, field] of fields.entries()) {
+        let value = row[index] || "";
+        const reference = attachmentReference(value);
+        if ((field.type === "Image" || field.type === "File") && !reference) {
+          values[field.id] = "";
+          continue;
+        }
+        if (reference) {
+          if (reference.kind === "photos" ? field.type !== "Image" : field.type !== "File") {
+            values[field.id] = "";
+            continue;
+          }
+          if (!archiveFiles) throw new Error(`“${value}” is an attachment path. Import a ZIP that includes the referenced file.`);
+          const bytes = findAsset(reference);
+          if (!bytes) {
+            if (!skipMissingAttachments) throw new Error(`Attachment “${value}” is missing from the ZIP.`);
+            updateStatus(`Skipping missing ${reference.kind === "photos" ? "image" : "file"} for row ${rowIndex + 1}…`);
+            values[field.id] = "";
+            continue;
+          }
+          const filename = reference.path.split("/").pop().replace(/^\d+-\d+-/, "") || "upload";
+          updateStatus(`Uploading attachments for row ${rowIndex + 1} of ${parsed.rows.length}…`);
+          const image = field.type === "Image";
+          const imageType = /\.jpe?g$/i.test(filename) ? "image/jpeg" : /\.webp$/i.test(filename) ? "image/webp"
+            : /\.gif$/i.test(filename) ? "image/gif" : /\.avif$/i.test(filename) ? "image/avif"
+              : /\.bmp$/i.test(filename) ? "image/bmp" : "image/png";
+          const blob = new Blob([bytes], { type: image ? imageType : "application/octet-stream" });
+          const uploadResponse = await apiFetch(auth, image ? "/api/uploads" : `/api/databases/tables/${tableId}/files`, {
+            method: "POST", headers: image ? { "Content-Type": imageType } : {
+              "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(filename)
+            }, body: blob
+          });
+          if (!uploadResponse.ok) throw new Error(`Could not upload attachment “${filename}”.`);
+          const saved = await uploadResponse.json();
+          value = image ? saved.url : "roddy-stored-file:" + JSON.stringify(saved);
+        }
+        values[field.id] = value;
+      }
+      updateStatus(`Importing row ${rowIndex + 1} of ${parsed.rows.length}…`);
+      const response = await apiFetch(auth, `/api/databases/tables/${tableId}/records`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ values })
+      });
+      if (!response.ok) throw new Error(`Could not import row ${rowIndex + 1}.`);
+      records.push(await response.json());
+    }
+    return { fields, records };
+  }
+
+  async function importDatabaseArchive(source, updateStatus) {
+    const archive = source.format === "folder" ? source.archive : await readDatabaseImport(source.file);
+    const attachmentPaths = new Set([...archive.files.keys()].map((path) => path.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase()));
+    for (const table of archive.tables) {
+      for (const row of table.rows) {
+        for (const value of row) {
+          if (typeof value !== "string") continue;
+          const reference = value.replace(/^\uFEFF/, "").trim().replace(/\\/g, "/").replace(/^\.\//, "");
+          if (!/^Tables\/(Photos|Files)\//i.test(reference)) continue;
+          if (!attachmentPaths.has(reference.toLowerCase())) {
+            throw new Error(`The backup references “${reference}”, but that attachment is missing from the ZIP. No database was created.`);
+          }
+        }
+      }
+    }
+    const stem = archive.name || "Imported database";
+    updateStatus("Creating database…");
+    const response = await apiFetch(auth, "/api/databases", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: stem, description: "" }) });
+    if (!response.ok) throw new Error("Could not create the imported database.");
+    const database = await response.json();
+    setDatabases((current) => [...current, { ...database, tables: [] }]);
+    setCurrentDatabaseId(database.id); setCurrentTableId(null); setIsEditing(true);
+    for (const parsed of archive.tables) {
+      updateStatus(`Creating table “${parsed.name}”…`);
+      const tableResponse = await apiFetch(auth, `/api/databases/${database.id}/tables`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: parsed.name }) });
+      if (!tableResponse.ok) throw new Error(`Could not create table “${parsed.name}”.`);
+      const table = await tableResponse.json();
+      setDatabases((current) => current.map((item) => item.id === database.id
+        ? { ...item, tables: [...item.tables, table] } : item));
+      const imported = await importCsvIntoDatabase(table.id, parsed, archive.files, updateStatus);
+      const completeTable = { ...table, ...imported };
+      setDatabases((current) => current.map((item) => item.id === database.id
+        ? { ...item, tables: item.tables.map((existing) => existing.id === table.id ? completeTable : existing) } : item));
+    }
+    setCurrentDatabaseId(database.id); setCurrentTableId(null); setIsEditing(true);
+    setIsAccountPage(false); setImportKind(null);
+  }
+
+  async function importTableFolder(importedFolder, updateStatus) {
+    if (!currentDatabaseId) throw new Error("Open a database before importing a table.");
+    const { files, tables } = importedFolder;
+    for (const parsed of tables) {
+      updateStatus(`Creating table “${parsed.name}”…`);
+      const response = await apiFetch(auth, `/api/databases/${currentDatabaseId}/tables`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: parsed.name }) });
+      if (!response.ok) throw new Error(`Could not create table “${parsed.name}”.`);
+      const table = await response.json();
+      setDatabases((current) => current.map((database) => database.id === currentDatabaseId
+        ? { ...database, tables: [...database.tables, table] } : database));
+      const imported = await importCsvIntoDatabase(table.id, parsed, files, updateStatus, true);
+      setDatabases((current) => current.map((database) => database.id === currentDatabaseId
+        ? { ...database, tables: database.tables.map((existing) => existing.id === table.id ? { ...table, ...imported } : existing) } : database));
+    }
+    setImportKind(null);
+  }
+
   async function createTable(table) {
     try {
       const response = await apiFetch(
@@ -2640,7 +2934,7 @@ function App() {
     }
   }
 
-  async function saveTableSettings(name, fieldNames, cardTitleFieldId, endpointConfig, cardDisplay) {
+  async function saveTableSettings(name, fieldNames, fieldTypes, cardTitleFieldId, endpointConfig, cardDisplay) {
     const tableId = currentTableId;
     const fields = Object.fromEntries(
       (currentTable?.fields || []).map((field) => [field.id, fieldNames[field.id].trim()])
@@ -2649,9 +2943,12 @@ function App() {
       const response = await apiFetch(auth, "/api/databases/tables/" + tableId + "/settings", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, fields, cardTitleFieldId, cardDisplay })
+        body: JSON.stringify({ name, fields, fieldTypes, cardTitleFieldId, cardDisplay })
       });
-      if (!response.ok) throw new Error("Could not save settings");
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.error || "Could not save settings");
+      }
       const saved = await response.json();
       changeCurrentTable((table) => ({
         ...table,
@@ -2660,7 +2957,8 @@ function App() {
         cardDisplay: saved.card_display || {},
         fields: (table.fields || []).map((field) => ({
           ...field,
-          name: fields[field.id]
+          name: fields[field.id],
+          type: fieldTypes[field.id] || field.type
         }))
       }));
       if (endpointConfig === null) return {};
@@ -2674,8 +2972,8 @@ function App() {
         publicEndpointId: endpointResult.publicEndpointId,
         publicApiKey: endpointResult.publicApiKey
       };
-    } catch {
-      alert("Could not save table settings. Please try again.");
+    } catch (error) {
+      alert(error.message || "Could not save table settings. Please try again.");
       return null;
     }
   }
@@ -2912,6 +3210,8 @@ function App() {
           currentDatabase={currentDatabase}
           currentTable={currentTable}
           theme={theme}
+          isAuthenticated={auth.isAuthenticated}
+          accountName={cognitoOwnerName}
           onToggleTheme={() => setTheme(current => current === "dark" ? "light" : "dark")}
           onBackToOverview={goToWorkspace}
           onBackToDatabase={() => {
@@ -2998,6 +3298,8 @@ function App() {
             followingDatabases={followingDatabases}
             ownerName={cognitoOwnerName}
             onCreateDatabase={() => setIsDatabaseModalOpen(true)}
+            onOpenSettings={() => setIsOverviewSettingsOpen(true)}
+            isAuthenticated={auth.isAuthenticated}
             onOpenDatabase={openDatabase}
             onOpenFollowingDatabase={(publicId) =>
               window.location.assign("/public/databases/" + encodeURIComponent(publicId))
@@ -3012,8 +3314,12 @@ function App() {
           onClose={() => setIsDatabaseSettingsOpen(false)}
           onSave={saveDatabaseSettings}
           onDelete={deleteDatabase}
+          onImportTable={() => { setIsDatabaseSettingsOpen(false); setImportKind("table"); }}
         />
       )}
+
+      {isOverviewSettingsOpen && <OverviewSettingsModal onClose={() => setIsOverviewSettingsOpen(false)}
+        onImportDatabase={() => { setIsOverviewSettingsOpen(false); setImportKind("database"); }} />}
 
       {isTableSettingsOpen && currentTable && (
         <TableSettingsModal
@@ -3045,6 +3351,9 @@ function App() {
           onCreate={createDatabase}
         />
       )}
+
+      {importKind && <ImportModal kind={importKind} onClose={() => setImportKind(null)}
+        onImport={importKind === "database" ? importDatabaseArchive : importTableFolder} />}
 
       {isTableModalOpen && (
         <CreateTableModal

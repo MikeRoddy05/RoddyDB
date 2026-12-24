@@ -70,10 +70,14 @@ function fileReference(value) {
   try { return JSON.parse(value.slice(prefix.length)); } catch { return null; }
 }
 
+function csvCell(value) {
+  let text = value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
+  return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+}
+
 export async function buildDatabaseArchive(database, onProgress = () => {}) {
-  const copy = JSON.parse(JSON.stringify(database));
-  const assets = [];
-  const tables = copy.tables || [];
+  const entries = [];
+  const tables = database.tables || [];
   let count = 0;
   for (const table of tables) for (const record of table.records || []) {
     for (const field of table.fields || []) {
@@ -82,10 +86,16 @@ export async function buildDatabaseArchive(database, onProgress = () => {}) {
   }
   let completed = 0;
   for (const [ti, table] of tables.entries()) {
+    const fields = table.fields || [];
+    const rows = [fields.map((field) => csvCell(field.name)).join(",")];
     for (const [ri, record] of (table.records || []).entries()) {
-      for (const [fi, field] of (table.fields || []).entries()) {
+      const cells = [];
+      for (const [fi, field] of fields.entries()) {
         const value = record.values?.[field.id];
-        if (!["Image", "File"].includes(field.type) || !value) continue;
+        if (!["Image", "File"].includes(field.type) || !value) {
+          cells.push(csvCell(value));
+          continue;
+        }
         let url = value, name = "", kind = field.type;
         if (field.type === "File") {
           const file = typeof value === "string" ? fileReference(value) : null;
@@ -107,18 +117,19 @@ export async function buildDatabaseArchive(database, onProgress = () => {}) {
             "image/gif": ".gif", "image/avif": ".avif", "image/bmp": ".bmp" })[blob.type] || ".bin";
           name = "image" + ext;
         }
-        const archivePath = "assets/" + (ti + 1) + "/" + (ri + 1) + "/" + (fi + 1) + "-" + safeName(name, "file");
-        assets.push({ name: archivePath, data: blob });
-        record.values[field.id] = { archivePath, name, kind, contentType: blob.type };
+        const folder = kind === "Image" ? "Photos" : "Files";
+        const archivePath = "Tables/" + folder + "/" + (ti + 1) + "/" + (ri + 1) + "-" + (fi + 1) + "-" + safeName(name, "file");
+        entries.push({ name: archivePath, data: blob });
+        cells.push(csvCell(archivePath));
         completed++;
       }
+      rows.push(cells.join(","));
     }
+    entries.push({ name: "Tables/" + (ti + 1) + "-" + safeName(table.name, "table") + ".csv", data: rows.join("\r\n") });
   }
   onProgress("Preparing ZIP archive…");
-  const backup = { format: "RoddyDB database backup", version: 1, exportedAt: new Date().toISOString(), database: copy };
-  return makeZip([{ name: "backup.json", data: JSON.stringify(backup, null, 2) }, ...assets]);
+  return makeZip(entries);
 }
-
 export async function downloadDatabaseArchive(database, onProgress) {
   const blob = await buildDatabaseArchive(database, onProgress);
   const url = URL.createObjectURL(blob);
