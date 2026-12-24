@@ -39,4 +39,9 @@ async function removeUnusedStoredFiles(pool, values) {
   }
 }
 
-module.exports = { saveStoredFile, storedFilePath, removeUnusedStoredFiles, removeUnreferencedFile };
+async function removeTableStoredFiles(tableId) {
+  if (!/^[1-9][0-9]*$/.test(String(tableId))) throw new Error("Invalid table");
+  await fs.rm(path.join(root, String(tableId)), { recursive: true, force: true });
+}
+
+module.exports = { saveStoredFile, storedFilePath, removeUnusedStoredFiles, removeUnreferencedFile, removeTableStoredFiles };

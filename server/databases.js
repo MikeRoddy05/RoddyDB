@@ -1,5 +1,5 @@
 const { normalizeSavedViews } = require("./savedTableViews");
-const { saveStoredFile, storedFilePath, removeUnusedStoredFiles, removeUnreferencedFile } = require("./storedFiles");
+const { saveStoredFile, storedFilePath, removeUnusedStoredFiles, removeUnreferencedFile, removeTableStoredFiles } = require("./storedFiles");
 const { validateRecordLinks } = require("./recordLinks");
 const { removeUnusedRecordImages } = require("./recordImageCleanup");
 const express = require("express");
@@ -21,6 +21,30 @@ const router = express.Router();
 
 function isPositiveInteger(value) {
   return /^[1-9][0-9]*$/.test(value);
+}
+
+async function collectTableAttachments(connection, tableIds) {
+  if (!tableIds.length) return [];
+  const result = await connection.query(
+    `SELECT r.table_id, r.record_values,
+       COALESCE(ARRAY(SELECT f.id::text FROM roddy_fields f
+         WHERE f.table_id = r.table_id AND lower(f.type) = 'image'), ARRAY[]::text[]) AS image_field_ids
+     FROM roddy_records r WHERE r.table_id = ANY($1::int[])`, [tableIds]
+  );
+  return result.rows;
+}
+
+async function cleanupDeletedTableAttachments(tableIds, attachmentRows) {
+  for (const row of attachmentRows) {
+    try { await removeUnusedRecordImages(pool, row.record_values, row.image_field_ids); }
+    catch (error) { console.error("Could not remove an unused table image:", error.message); }
+    try { await removeUnusedStoredFiles(pool, row.record_values); }
+    catch (error) { console.error("Could not remove an unused table file:", error.message); }
+  }
+  for (const tableId of tableIds) {
+    try { await removeTableStoredFiles(tableId); }
+    catch (error) { console.error("Could not remove table file storage:", error.message); }
+  }
 }
 
 router.param("databaseId", async (req, res, next, databaseId) => {
@@ -553,6 +577,25 @@ router.put("/tables/:tableId/settings", async (req, res) => {
       return res.status(404).json({ error: "Table not found" });
     }
     for (const [id, fieldName] of Object.entries(fields)) {
+      const requestedType = req.body?.fieldTypes?.[id];
+      if (requestedType !== undefined) {
+        if (!["Text", "Number", "Date", "Image", "File", "Link", "Record Link"].includes(requestedType)) {
+          await connection.query("ROLLBACK");
+          return res.status(400).json({ error: "Invalid field type" });
+        }
+        const existing = await connection.query(
+          "SELECT type FROM roddy_fields WHERE id = $1 AND table_id = $2", [id, req.params.tableId]);
+        const oldType = existing.rows[0]?.type;
+        if (!oldType) {
+          await connection.query("ROLLBACK");
+          return res.status(404).json({ error: "Field not found" });
+        }
+        if ((oldType === "File" || oldType === "Image" || requestedType === "File" || requestedType === "Image") && oldType !== requestedType) {
+          await connection.query("ROLLBACK");
+          return res.status(400).json({ error: "File and Image field types cannot be changed." });
+        }
+        await connection.query("UPDATE roddy_fields SET type = $3 WHERE id = $1 AND table_id = $2", [id, req.params.tableId, requestedType]);
+      }
       const result = await connection.query(
         "UPDATE roddy_fields SET name = $3 WHERE id = $1 AND table_id = $2",
         [id, req.params.tableId, fieldName.trim()]
@@ -754,16 +797,25 @@ router.delete("/tables/:tableId", async (req, res) => {
   if (!/^[1-9][0-9]*$/.test(req.params.tableId)) {
     return res.status(400).json({ error: "Invalid table ID" });
   }
+  let connection;
   try {
-    const result = await pool.query(
-      "DELETE FROM roddy_tables WHERE id = $1 RETURNING id",
-      [req.params.tableId]
-    );
-    if (!result.rows.length) return res.status(404).json({ error: "Table not found" });
+    connection = await pool.connect();
+    await connection.query("BEGIN");
+    const attachments = await collectTableAttachments(connection, [Number(req.params.tableId)]);
+    const result = await connection.query("DELETE FROM roddy_tables WHERE id = $1 RETURNING id", [req.params.tableId]);
+    if (!result.rows.length) {
+      await connection.query("ROLLBACK");
+      return res.status(404).json({ error: "Table not found" });
+    }
+    await connection.query("COMMIT");
+    await cleanupDeletedTableAttachments([Number(req.params.tableId)], attachments);
     res.json({ deleted: true });
   } catch (error) {
+    if (connection) await connection.query("ROLLBACK").catch(() => {});
     console.error(error.message);
     res.status(500).json({ error: "Could not delete table" });
+  } finally {
+    connection?.release();
   }
 });
 
@@ -820,15 +872,18 @@ router.delete("/:databaseId", async (req, res) => {
       return res.status(404).json({ error: "Database not found" });
     }
     const tables = await connection.query(
-      "SELECT 1 FROM roddy_tables WHERE database_id = $1 LIMIT 1", [req.params.databaseId]
+      "SELECT id FROM roddy_tables WHERE database_id = $1", [req.params.databaseId]
     );
     if (tables.rows.length &&
         (req.body.confirmName !== database.rows[0].name || req.body.acknowledgeDataLoss !== true)) {
       await connection.query("ROLLBACK");
       return res.status(409).json({ error: "Database contains tables; typed confirmation is required" });
     }
+    const tableIds = tables.rows.map((row) => Number(row.id));
+    const attachments = await collectTableAttachments(connection, tableIds);
     await connection.query("DELETE FROM roddy_databases WHERE id = $1", [req.params.databaseId]);
     await connection.query("COMMIT");
+    await cleanupDeletedTableAttachments(tableIds, attachments);
     res.json({ deleted: true });
   } catch (error) {
     if (connection) await connection.query("ROLLBACK").catch(() => {});
