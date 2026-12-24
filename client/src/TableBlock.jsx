@@ -94,7 +94,7 @@ export function TableBlock({ table, config = {}, onViewRecord, formatValue }) {
           {fields.map((field) => {
             if (!visibleRecordFields([field], record, table).length) return <td key={field.id} />;
             const value = record.values?.[field.id];
-            return <td key={field.id}>{value === null || value === undefined || value === "" ? "—"
+            return <td key={field.id} className={field.type === "Text" ? "multiline-value" : undefined}>{value === null || value === undefined || value === "" ? "—"
               : field.type === "File" ? <FileFieldValue value={value} /> : field.type === "Link" || field.type === "Record Link" ? <LinkedValue field={field} value={value} />
               : field.type === "Image" ? <img className="table-block-image" src={value} alt={field.name} />
               : formatValue(field, value)}</td>;

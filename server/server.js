@@ -7,6 +7,7 @@ const { requireCognitoAuth } = require("./auth");
 const authRoutes = require("./authRoutes");
 const { createUploadUrl, verifyUploadUrl } = require("./uploadUrls");
 const { storedFilePath } = require("./storedFiles");
+const { removeUnusedRecordImages, uploadFilename } = require("./recordImageCleanup");
 const { verifyStoredFileUrl } = require("./uploadUrls");
 const { serializePublicDatabase, serializePublicTable, verifyApiKey } = require("./publicApi");
 
@@ -66,6 +67,23 @@ app.post("/api/uploads", requireCognitoAuth, express.raw({ type: "image/*", limi
 });
 
 app.use(express.json());
+
+app.delete("/api/uploads", requireCognitoAuth, async (req, res) => {
+  let url;
+  try { url = new URL(req.body?.url, "http://localhost"); } catch { return res.sendStatus(400); }
+  const filename = uploadFilename(url.pathname);
+  if (!filename || url.searchParams.get("sub") !== req.user.sub ||
+      !verifyUploadUrl(filename, req.user.sub, url.searchParams.get("exp"), url.searchParams.get("sig"))) {
+    return res.sendStatus(400);
+  }
+  try {
+    await removeUnusedRecordImages(pool, { image: url.pathname }, ["image"]);
+    res.json({ ok: true });
+  } catch (error) {
+    console.error(error.message);
+    res.status(500).json({ error: "Could not remove image" });
+  }
+});
 app.use("/api/auth", authRoutes);
 app.use("/api/databases", requireCognitoAuth, require("./databases"));
 app.use("/api/following", requireCognitoAuth, require("./following"));

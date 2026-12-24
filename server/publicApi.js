@@ -205,6 +205,7 @@ function serializePublicDatabase(database, tables, fields, records, blocks, owne
       id: table.id,
       name: table.name,
       cardTitleFieldId: table.card_title_field_id ?? null,
+        cardDisplay: table.card_display || {},
       detailFieldIds: table.detail_field_ids ?? null,
       fields: (fieldsByTable.get(table.id) || []).map((field) => ({
         id: field.id,
