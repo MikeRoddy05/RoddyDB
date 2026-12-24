@@ -4,7 +4,8 @@ const {
   consumeFlow,
   createFlow,
   createSession,
-  deleteSession
+  deleteSession,
+  getSession
 } = require("./sessionStore");
 const {
   getValidSession,
@@ -168,7 +169,7 @@ router.get("/callback", async (req, res) => {
 
     const tokens = await exchangeCode(code, verifier);
     const payload = await verifyCognitoAccessToken(tokens.access_token);
-    const idProfile = decodeJwtPayload(tokens.id_token);
+    const idProfile = await verifyCognitoIdToken(tokens.id_token);
     if (idProfile.sub !== payload.sub) {
       throw new Error("Cognito ID and access tokens do not match");
     }
@@ -204,8 +205,53 @@ router.get("/session", async (req, res) => {
   }
 });
 
-router.get("/logout", async (req, res) => {
+function trustedLogoutOrigin(req) {
+  const origin = req.get("origin");
+  if (!origin) return false;
+  const allowedOrigins = [frontendUri, callbackUri]
+    .map((uri) => {
+      try {
+        return new URL(uri).origin;
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean);
+  return allowedOrigins.includes(origin);
+}
+
+async function revokeRefreshToken(refreshToken) {
+  if (!refreshToken || !cognitoDomain || !clientId) return;
+  const body = new URLSearchParams({
+    token: refreshToken,
+    client_id: clientId
+  });
+  const response = await fetch(`${cognitoDomain}/oauth2/revoke`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body
+  });
+  if (!response.ok) {
+    throw new Error(`Cognito refresh-token revocation failed with ${response.status}`);
+  }
+}
+
+router.post("/logout", async (req, res) => {
+  if (!trustedLogoutOrigin(req)) {
+    return res.status(403).json({ error: "Invalid logout origin" });
+  }
+
   const sessionId = getCookie(req, sessionCookie);
+  let refreshToken = null;
+  if (sessionId) {
+    const session = await getSession(sessionId);
+    refreshToken = session?.refresh_token || null;
+  }
+  try {
+    await revokeRefreshToken(refreshToken);
+  } catch (error) {
+    console.error("Cognito refresh-token revocation failed:", error.message);
+  }
   if (sessionId) await deleteSession(sessionId);
   res.clearCookie(sessionCookie, { path: "/" });
 
@@ -213,7 +259,7 @@ router.get("/logout", async (req, res) => {
     client_id: clientId,
     logout_uri: frontendUri
   });
-  res.redirect(`${cognitoDomain}/logout?${params.toString()}`);
+  res.json({ logoutUrl: `${cognitoDomain}/logout?${params.toString()}` });
 });
 
 module.exports = router;

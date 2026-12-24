@@ -220,7 +220,7 @@ async function getValidSession(req) {
   }
 
   const payload = await verifyCognitoAccessToken(accessToken);
-  const profile = decodeJwtPayload(idToken);
+  const profile = await verifyCognitoIdToken(idToken);
   if (profile.sub !== payload.sub) {
     throw new Error("Cognito ID and access tokens do not match");
   }

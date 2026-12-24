@@ -2063,7 +2063,13 @@ function App() {
     cognitoProfile?.sub;
 
   async function signOutRedirect() {
-    window.location.assign("/api/auth/logout");
+    const response = await fetch("/api/auth/logout", {
+      method: "POST",
+      credentials: "include"
+    });
+    if (!response.ok) throw new Error("Could not sign out");
+    const body = await response.json();
+    window.location.assign(body.logoutUrl);
   }
 
   useEffect(() => {
