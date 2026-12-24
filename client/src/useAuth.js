@@ -37,7 +37,14 @@ export function useAuth() {
   }, []);
 
   const removeUser = useCallback(() => {
-    window.location.assign("/api/auth/logout");
+    fetch("/api/auth/logout", {
+      method: "POST",
+      credentials: "include"
+    }).then(async (response) => {
+      if (!response.ok) throw new Error("Could not sign out");
+      const body = await response.json();
+      window.location.assign(body.logoutUrl);
+    }).catch((reason) => setError(reason));
   }, []);
 
   return useMemo(() => ({
