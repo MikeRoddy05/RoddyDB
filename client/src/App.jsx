@@ -598,7 +598,7 @@ function OverviewBlocks({ database, isEditing, onOpenTable, onViewRecord, onSave
 function DatabasePage({ database, ownerName, onCreateTable, onOpenTable, onDatabaseSettings, onSaveBlock, onMoveBlock, onRemoveBlock, isEditing, onToggleMode, onViewRecord, readOnly = false, showOwner = true, onPin, isPinned = false, pinBusy = false }) {
   return (
     <main className="main-content">
-      <div className="overview">
+      <div className={isEditing ? "overview overview-editing" : "overview"}>
         <div className="overview-heading">
           <div>
             <div className="table-title">
@@ -632,8 +632,6 @@ function DatabasePage({ database, ownerName, onCreateTable, onOpenTable, onDatab
           </div>}
         </div>
 
-        <OverviewBlocks database={database} isEditing={isEditing} onOpenTable={onOpenTable} onViewRecord={onViewRecord}
-            onSaveBlock={onSaveBlock} onMoveBlock={onMoveBlock} onRemoveBlock={onRemoveBlock} />
         {isEditing && <div className="database-section">
           <h2>Tables</h2>
 
@@ -673,6 +671,10 @@ function DatabasePage({ database, ownerName, onCreateTable, onOpenTable, onDatab
             </div>
           )}
         </div>}
+
+        <OverviewBlocks database={database} isEditing={isEditing} onOpenTable={onOpenTable} onViewRecord={onViewRecord}
+            onSaveBlock={onSaveBlock} onMoveBlock={onMoveBlock} onRemoveBlock={onRemoveBlock} />
+
       </div>
     </main>
   );

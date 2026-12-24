@@ -185,6 +185,8 @@
   margin-bottom: 20px;
 }
 
+.overview-editing > .database-section h2 { font-size: 22px; }
+
 .database-list {
   border-top: 1px solid var(--c-292d36);
 }
@@ -986,6 +988,8 @@
   cursor: not-allowed;
 }
 
+
+.overview-editing > .overview-blocks { margin-top: 52px; }
 
 .overview-blocks {
   margin-bottom: 42px;
