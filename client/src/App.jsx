@@ -917,6 +917,33 @@ function RecordDetailPage({ table, record, isEditing, onBack, onEdit, onSettings
   );
 }
 
+function ExpandableTableText({ value, expanded, onToggle }) {
+  const text = value || "—";
+  const preview = useRef(null);
+  const [canExpand, setCanExpand] = useState(false);
+
+  useLayoutEffect(() => {
+    const element = preview.current;
+    if (!element) return undefined;
+    const measure = () => {
+      const wasExpanded = element.classList.contains("table-text-preview-expanded");
+      if (wasExpanded) element.classList.remove("table-text-preview-expanded");
+      const overflowing = element.scrollHeight > element.clientHeight + 1;
+      if (wasExpanded) element.classList.add("table-text-preview-expanded");
+      setCanExpand((current) => current === overflowing ? current : overflowing);
+    };
+    measure();
+  }, [text]);
+
+  return <div className="table-text-cell">
+    <span ref={preview} className={expanded ? "table-text-preview table-text-preview-expanded" : "table-text-preview"}
+      title={text}>{text}</span>
+    {canExpand && <button type="button" className="table-text-toggle" aria-expanded={expanded} onClick={onToggle}>
+      {expanded ? "Show less" : "Show more"}
+    </button>}
+  </div>;
+}
+
 function TablePage({
   database,
   table,
@@ -955,6 +982,7 @@ function TablePage({
     if (await onSaveViews(table.id, savedViews.filter(v => v.id !== id))) selectView("");
   }
   const [selection, setSelection] = useState(null);
+  const [expandedTextCell, setExpandedTextCell] = useState(null);
   const selectedRecord = selection?.tableId === table.id
     ? records.find((record) => record.id === selection.recordId)
     : null;
@@ -1043,6 +1071,14 @@ function TablePage({
           {fields.length > 0 && view === "table" && (
             <div className="records-table-scroll">
               <table className="records-table">
+                <colgroup>
+                  {visibleFields.map((field) => <col key={field.id} className={
+                    field.type === "Text" ? "records-column-text" : field.type === "Image" ? "records-column-image"
+                      : field.type === "Link" || field.type === "Record Link" ? "records-column-link"
+                        : field.type === "File" ? "records-column-file" : "records-column-default"
+                  } />)}
+                  <col className="records-column-actions" />
+                </colgroup>
                 <thead>
                   <tr>
                     {visibleFields.map((field) => (
@@ -1059,7 +1095,7 @@ function TablePage({
                   {records.map((record) => (
                     <tr key={record.id}>
                       {visibleFields.map((field) => (
-                        <td key={field.id} className={field.type === "Text" ? "multiline-value" : undefined}>
+                        <td key={field.id}>
                           {field.type === "File" ? <FileFieldValue value={record.values?.[field.id]} /> : field.type === "Link" || field.type === "Record Link" ? <LinkedValue field={field} value={record.values?.[field.id]} /> : field.type === "Image" && record.values?.[field.id] ? (
                               <img
                                 className="table-image-thumbnail"
@@ -1067,6 +1103,11 @@ function TablePage({
                                 alt={field.name}
                                 loading="lazy"
                               />
+                            ) : field.type === "Text" ? (
+                              <ExpandableTableText value={record.values?.[field.id]}
+                                expanded={expandedTextCell === `${record.id}:${field.id}`}
+                                onToggle={() => setExpandedTextCell((current) =>
+                                  current === `${record.id}:${field.id}` ? null : `${record.id}:${field.id}`)} />
                             ) : (
                               record.values?.[field.id] || "—"
                             )}
